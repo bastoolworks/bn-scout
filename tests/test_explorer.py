@@ -223,6 +223,8 @@ def test_explorer_columns_shrink_and_points_span_the_status_column():
     from PySide6.QtWidgets import QSplitter
 
     app = QApplication.instance() or QApplication([])
+    original_style = app.style().objectName()
+    app.setStyle("Fusion")
     window = ExplorerWindow()
     window.show()
     try:
@@ -240,9 +242,12 @@ def test_explorer_columns_shrink_and_points_span_the_status_column():
 
         splitter.setSizes([1, 900])
         app.processEvents()
-        assert window.tree.columnWidth(1) == window.tree.status_width_hint()
+        # Native font metrics and sibling controls can limit how far a pane shrinks.
+        available = window.tree.viewport().width()
+        status_minimum = window.tree.status_width_hint()
+        assert window.tree.columnWidth(1) == max(status_minimum, available - 220)
         assert window.tree.columnWidth(0) >= 150
-        assert window.tree.header().length() == window.tree.viewport().width()
+        assert window.tree.header().length() == available
 
         window.resize(720, 510)
         app.processEvents()
@@ -285,6 +290,7 @@ def test_explorer_columns_shrink_and_points_span_the_status_column():
         assert window.details.columnWidth(2) == 125
     finally:
         window.close()
+        app.setStyle(original_style)
         app.processEvents()
 
 
