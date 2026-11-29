@@ -32,6 +32,14 @@ class DetailsTable(QTableWidget):
         self.setColumnWidth(0, self.preferred_property_width)
         header.sectionResized.connect(self.remember_column_width)
 
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        units = self.horizontalHeader().sectionSizeHint(2)
+        scroll_width = self.verticalScrollBar().sizeHint().width()
+        columns = self.minimum_property_width + self.minimum_value_width + units
+        hint.setWidth(columns + 2 * self.frameWidth() + scroll_width)
+        return hint
+
     def viewportEvent(self, event):
         if event.type() == QEvent.Type.Resize:
             self.fit_columns(event.size().width())
