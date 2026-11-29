@@ -254,8 +254,8 @@ def test_explorer_columns_shrink_and_points_span_the_status_column():
         assert 150 <= window.details.columnWidth(0) < 400
         assert window.details.horizontalHeader().length() == window.details.viewport().width()
 
-        window.resize(1120, 610)
-        splitter.setSizes([290, 640])
+        window.resize(1400, 610)
+        splitter.setSizes([420, 840])
         app.processEvents()
         assert window.tree.columnWidth(0) == 220
         assert window.details.columnWidth(0) == 400
@@ -282,8 +282,8 @@ def test_explorer_columns_shrink_and_points_span_the_status_column():
         window.resize(720, 510)
         app.processEvents()
         assert window.details.columnWidth(0) < 365
-        window.resize(1120, 610)
-        splitter.setSizes([290, 640])
+        window.resize(1400, 610)
+        splitter.setSizes([420, 840])
         app.processEvents()
         assert window.tree.columnWidth(0) == 236
         assert window.details.columnWidth(0) == 365
