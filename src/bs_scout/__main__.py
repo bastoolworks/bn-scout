@@ -1,0 +1,38 @@
+"""Launch the desktop application."""
+
+import argparse
+
+from PySide6.QtWidgets import QApplication
+
+from bs_scout.ui.window import ExplorerWindow
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Launch BS-Scout.")
+    parser.add_argument("--demo", action="store_true", help="Open the offline demo.")
+    args = parser.parse_args()
+    app = QApplication([])
+    app.setApplicationName("BS-Scout")
+    app.setStyle("Fusion")
+    app.setStyleSheet("""
+        QMainWindow { background: #f6f7f8; color: #22262a; }
+        QTreeWidget, QTableWidget {
+            background: white; border: 1px solid #d6d9dd; border-radius: 6px;
+            alternate-background-color: #f6f7f8;
+            selection-background-color: #dfe6eb; selection-color: #202428;
+        }
+        QPushButton { padding: 7px 14px; border: 1px solid #c7ccd0; border-radius: 6px; background: white; }
+        QPushButton[primary=true] { background: #30363a; color: white; }
+        QPushButton:focus { border: 2px solid #55758d; }
+        QPushButton:disabled { background: #eceeef; color: #666c71; }
+        QLabel#detailsHeading { font-size: 18px; font-weight: 600; }
+    """)
+    window = ExplorerWindow()
+    if args.demo:
+        window.open_demo()
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

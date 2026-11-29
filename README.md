@@ -1,0 +1,59 @@
+# BS-Scout
+
+BS-Scout (Building Systems Scout) is a local desktop tool for exploring BACnet networks, diagnosing building systems and commissioning controllers. The current development build focuses on the BACnet explorer, verified edits and reusable device templates. An assistant that connects to external LLMs through configurable APIs is planned.
+
+## What works today
+
+- Discover devices over BACnet/IP, including routed MS/TP networks, or connect directly to an MS/TP trunk using a USB RS-485 adapter.
+- Browse devices, objects, live properties and values. Track online status and refresh a selected device or the whole tree.
+- Edit supported properties on one or more points. BS-Scout reads back each write and reports failures. For commandable values, inspect occupied priorities and write or clear a slot.
+- Capture selected settings as a template, import or export templates, and preview the differences before applying a template to compatible devices.
+- Save a project and reopen its inventory and cached readings offline.
+
+The macOS development build has been exercised on a BACnet/IP and MS/TP bench. Windows packaging and hardware validation are pending. The explorer runs locally without an account or an LLM API key.
+
+## Quick start
+
+Install Python 3.13, clone this repository and create a virtual environment in the checkout.
+
+```sh
+python3.13 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[test,package]"
+python -m bs_scout --demo
+```
+
+On Windows PowerShell, create and activate the environment with `py -3.13 -m venv .venv` and `& .\.venv\Scripts\Activate.ps1`. Then run the same install and launch commands.
+
+The demo uses synthetic data and requires no BACnet hardware. Run `python -m bs_scout` to start with an empty project.
+
+## Connect to a device
+
+- **BACnet/IP** — Choose **Connect → BACnet/IP** and select the local IPv4 interface. Use UDP port `47808` unless the network uses a different one. Enter a router address to focus discovery on that router and its advertised networks.
+- **Direct MS/TP** — Choose **Connect → Direct MS/TP**, select the USB RS-485 adapter’s serial port, match the trunk baud rate and use a free client MAC within the trunk’s Max Master setting.
+
+**Connect** starts discovery. Expand a device to load its points or select **Update** to reread the current selection. Double-click a point name to open its properties. Use the eye icon to inspect differing values in a multi-selection. For a commandable value, open **…** to inspect the priority array and choose a slot. The default write priority is 16.
+
+**Create template** previews the settings captured from the selected device. **Templates** previews changes against live targets before applying differing values. **File → Save Project** stores discovery results and connection details in a `.bsscout` file.
+
+## Test and package
+
+Run the automated suite without a BACnet network.
+
+```sh
+python -m pytest -q
+```
+
+For headless testing, set `QT_QPA_PLATFORM=offscreen` in your shell before running pytest. Build a development bundle on the target OS.
+
+```sh
+python -m PyInstaller --noconfirm --windowed --name BS-Scout --paths src src/bs_scout/__main__.py
+```
+
+The macOS output is `dist/BS-Scout.app`. On Windows, the expected output is `dist/BS-Scout/BS-Scout.exe`. Keep the Windows output folder together.
+
+## Contributing
+
+Create a branch from the current default branch and open a pull request for review. Describe the engineer’s workflow, how you tested it and any hardware or OS coverage still pending. Use synthetic devices and fixtures. See the [project and agent guidance](AGENTS.md) and the [contribution workflow](.agents/skills/bs-scout-contribute/SKILL.md).
+
+Keep private product specifications outside the checkout. Use the ignored `local/` directory for working copies of site data and template exports. Template exports use JSON, so keep live exports there and use deliberately synthetic JSON for shared fixtures.

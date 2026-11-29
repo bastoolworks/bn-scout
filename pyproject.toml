@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bs-scout"
+version = "0.1.0"
+description = "Local building systems explorer"
+requires-python = ">=3.13,<3.14"
+dependencies = ["PySide6-Essentials==6.12.0", "bacpypes3==0.1.0", "rusty-bacnet==0.15.0"]
+
+[project.optional-dependencies]
+test = ["pytest==9.2.0"]
+package = ["pyinstaller==6.22.3"]
+
+[project.gui-scripts]
+bs-scout = "bs_scout.__main__:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

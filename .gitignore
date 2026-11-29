@@ -1,0 +1,43 @@
+# Private specifications, site data and personal agent instructions
+/[Pp]roduct/
+/specs/
+/local/
+/.agents/local/
+*.bsscout
+*.pcap
+*.pcapng
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+
+# Local environment and credentials
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Python caches, test output and packaging
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+/build/
+/dist/
+/BS-Scout.spec
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

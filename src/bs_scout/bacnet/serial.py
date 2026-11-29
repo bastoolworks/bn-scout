@@ -1,0 +1,201 @@
+"""Direct BACnet MS/TP using the Rusty BACnet serial transport."""
+
+import asyncio
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+import rusty_bacnet as native
+from bacpypes3.basetypes import EngineeringUnits
+from bacpypes3.primitivedata import ObjectType, PropertyIdentifier, Real
+
+from bs_scout.bacnet.reader import ObjectReader
+from bs_scout.changes import MissingProperty, Rejected, Setting
+from bs_scout.explorer import Device
+
+
+BAUD_RATES = (9600, 19200, 38400, 57600, 76800, 115200)
+
+
+@dataclass(frozen=True)
+class SerialConnection:
+    port: str
+    baud: int
+    mac: int
+    max_master: int = 127
+    low: int = 0
+    high: int = 4194302
+    first_station: int = 0
+    last_station: int = 254
+
+    def __post_init__(self):
+        if not self.port or self.baud not in BAUD_RATES:
+            raise ValueError("Choose an available serial port and baud rate.")
+        if not 0 <= self.mac <= self.max_master <= 127:
+            raise ValueError("Client MAC must be 0–127 and no greater than Max Master.")
+        if not 0 <= self.low <= self.high <= 4194302:
+            raise ValueError("Check the device instance range.")
+        if not 0 <= self.first_station <= self.last_station <= 254:
+            raise ValueError("Check the station filter.")
+
+
+def serial_ports():
+    ports = native.list_serial_ports()
+    return sorted(port for port in ports if not port.startswith("/dev/tty."))
+
+
+class SerialAdapter(ObjectReader):
+    label = "Direct MS/TP"
+
+    def __init__(self, connection):
+        self.connection = connection
+
+    @staticmethod
+    def is_mstp(device):
+        return device.address.isdecimal() and 0 <= int(device.address) <= 254
+
+    @staticmethod
+    def decode_priority_value(value, kind):
+        # Rusty converts a BACnet list to a list of Python primitives.
+        if value is None:
+            return None
+        datatype = {"enumerated": int, "unsigned": int, "signed": int, "real": float,
+                    "double": float, "boolean": bool, "character_string": str}.get(kind)
+        if type(value) is datatype:
+            return value
+        raise ValueError("Invalid BACnet priority entry.")
+
+    async def probe_online(self, client, device):
+        identifier, prop = self._identifiers(f"device,{device.instance}", "object-identifier")
+        try:
+            await client.read_property(device.address, identifier, prop)
+        except native.BacnetTransportError:
+            return None
+        except (native.BacnetTimeoutError, TimeoutError):
+            return False
+        except native.BacnetError:
+            return None
+        return True
+
+    @asynccontextmanager
+    async def client(self):
+        config = self.connection
+        async with AsyncExitStack() as stack:
+            for attempt in range(4):
+                try:
+                    client = await stack.enter_async_context(native.BACnetClient(
+                        transport="mstp", serial_port=config.port, mstp_baud=config.baud,
+                        mstp_mac=config.mac, mstp_max_master=config.max_master, apdu_timeout_ms=2500,
+                    ))
+                    break
+                except RuntimeError as error:
+                    # The native client can be releasing the port after a completed transaction.
+                    busy = "resource busy" in str(error).lower()
+                    if not busy or attempt == 3:
+                        raise OSError(str(error)) from error
+                    await asyncio.sleep(0.2)
+            yield client
+
+    async def discover(self, publish):
+        config = self.connection
+        devices = []
+        async with self.client() as client:
+            sightings = await client.discover(timeout_ms=5000, low_limit=config.low, high_limit=config.high)
+            for sighting in sightings:
+                if len(sighting.mac_address) != 1:
+                    continue
+                mac = sighting.mac_address[0]
+                if not config.first_station <= mac <= config.last_station:
+                    continue
+                instance = sighting.object_identifier.instance
+                device = Device(instance, f"Device {instance}", (), str(mac), datetime.now(UTC).isoformat(timespec="seconds"))
+                publish(device)
+                device = await self.device_metadata(client, device)
+                devices.append(device)
+                publish(device)
+        return tuple(devices)
+
+    @classmethod
+    async def _read(cls, client, device, object_id, prop, index=None):
+        identifier, property_id = cls._identifiers(object_id, prop)
+        try:
+            result = await client.read_property(device.address, identifier, property_id, index)
+        except (native.BacnetError, TimeoutError):
+            return None
+        return cls._normalise(result, prop, index)
+
+    @staticmethod
+    def _normalise(result, prop, index=None):
+        value = result.value
+        if prop == "object-list" and index != 0:
+            def object_pair(obj):
+                return str(ObjectType(obj.object_type.to_raw())), obj.instance
+
+            if index is not None:
+                return object_pair(value)
+            return [object_pair(entry.value) for entry in value]
+        if prop == "property-list":
+            return tuple(str(PropertyIdentifier(item.value)) for item in value)
+        if prop == "state-text":
+            return tuple(item.value for item in value)
+        if prop == "units":
+            return str(EngineeringUnits(value))
+        return Real(value) if result.tag == "real" else value
+
+    @classmethod
+    async def _multiple(cls, client, device, object_id, props):
+        identifier, _ = cls._identifiers(object_id, "object-name")
+        properties = [(cls._identifiers(object_id, prop)[1], None) for prop in props]
+        try:
+            response = await client.read_property_multiple(device.address, [(identifier, properties)])
+        except native.BacnetError:
+            return None
+        result = {}
+        for item in response[0]["results"] if response else ():
+            value = item["value"]
+            if not isinstance(value, native.PropertyValue):
+                continue
+            prop = str(PropertyIdentifier(item["property_id"].to_raw()))
+            result[prop] = cls._normalise(value, prop)
+        return result
+
+    @staticmethod
+    def _identifiers(object_id, prop):
+        kind, instance = object_id.split(",")
+        identifier = native.ObjectIdentifier(native.ObjectType.from_raw(int(ObjectType(kind))), int(instance))
+        return identifier, native.PropertyIdentifier.from_raw(int(PropertyIdentifier(prop)))
+
+    @classmethod
+    async def _setting_value(cls, client, device, object_id, prop, index=None):
+        identifier, property_id = cls._identifiers(object_id, prop)
+        try:
+            result = await client.read_property(device.address, identifier, property_id, index)
+        except native.BacnetTimeoutError as error:
+            raise TimeoutError(str(error)) from error
+        except native.BacnetError as error:
+            if getattr(error, "error_code", None) == native.ErrorCode.UNKNOWN_PROPERTY:
+                raise MissingProperty(str(error)) from error
+            raise Rejected(str(error)) from error
+        if prop == "object-identifier" and result.tag == "object_identifier":
+            if result.value.object_type == native.ObjectType.DEVICE:
+                return Setting(result.value.instance, "device_instance")
+        if result.tag not in {"null", "character_string", "real", "double", "unsigned", "signed", "enumerated", "boolean"}:
+            raise ValueError(f"Unsupported BACnet value for {prop}.")
+        return Setting(result.value, result.tag)
+
+    async def write_setting(self, client, target, setting):
+        await self.require_write_mode(client, target)
+        identifier, property_id = self._identifiers(str(target.point.identifier), target.property_id)
+        if setting.kind == "device_instance":
+            value = native.PropertyValue.object_identifier(native.ObjectIdentifier(native.ObjectType.DEVICE, setting.value))
+        else:
+            encode = getattr(native.PropertyValue, setting.kind)
+            value = native.PropertyValue.null() if setting.value is None else encode(setting.value)
+        try:
+            await client.write_property(target.device.address, identifier, property_id, value, priority=target.priority)
+        except native.BacnetTimeoutError as error:
+            raise TimeoutError(str(error)) from error
+        except native.BacnetTransportError as error:
+            raise OSError(str(error)) from error
+        except native.BacnetError as error:
+            raise Rejected(str(error)) from error
