@@ -14,3 +14,5 @@ Use the install, launch, offline demo, test and packaging commands in the [READM
 5. Distinguish local packaging from publication. Publish installers or a release tag only under the maintainer’s authorised release workflow. Keep signing secrets outside the repository. Record which checks ran on which OS and what remains unverified.
 
 For an authorised GitHub preview, use the manual workflow documented in the README. It builds on Windows x64 and Apple Silicon macOS, tests the extracted packages and publishes the assets only after both jobs pass. Treat these automated smoke tests as offline coverage and record any physical bench checks separately.
+
+After publishing a new desktop release, refresh the README’s **Downloads** section on the default branch. Use the published release’s asset list to verify the direct ZIP links for macOS (Apple Silicon) and Windows (x64), then update both links and the displayed version together through a pull request. Keep **View all releases** directly below the two downloads. Confirm that the merged README points to both published assets.
