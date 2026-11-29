@@ -2,6 +2,12 @@
 
 BS-Scout (Building Systems Scout) is a local desktop tool for exploring BACnet networks, diagnosing building systems and commissioning controllers. The current development build focuses on the BACnet explorer, verified edits and reusable device templates. An assistant that connects to external LLMs through configurable APIs is planned.
 
+## Downloads
+
+**[Download BS-Scout for Windows x64 or Apple Silicon macOS](https://github.com/dimfirst/bs-scout/releases)**
+
+Open the newest preview and choose your ZIP under **Assets**. Extract the ZIP, then open `BS-Scout.exe` from the extracted Windows folder or open `BS-Scout.app` on macOS.
+
 ## What works today
 
 - Discover devices over BACnet/IP, including routed MS/TP networks, or connect directly to an MS/TP trunk using a USB RS-485 adapter.
@@ -10,7 +16,7 @@ BS-Scout (Building Systems Scout) is a local desktop tool for exploring BACnet n
 - Capture selected settings as a template, import or export templates, and preview the differences before applying a template to compatible devices.
 - Save a project and reopen its inventory and cached readings offline.
 
-The macOS development build has been exercised on a BACnet/IP and MS/TP bench. Windows packaging and hardware validation are pending. The explorer runs locally without an account or an LLM API key.
+The macOS development build has been exercised on a BACnet/IP and MS/TP bench. The Windows package has passed automated launch testing. Windows BACnet hardware validation is pending. The explorer runs locally without an account or an LLM API key.
 
 ## Quick start
 
