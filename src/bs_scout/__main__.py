@@ -10,6 +10,7 @@ from bs_scout.ui.window import ExplorerWindow
 def main() -> int:
     parser = argparse.ArgumentParser(description="Launch BS-Scout.")
     parser.add_argument("--demo", action="store_true", help="Open the offline demo.")
+    parser.add_argument("--smoke-test", action="store_true", help="Launch the offline demo and exit after verifying it loaded.")
     args = parser.parse_args()
     app = QApplication([])
     app.setApplicationName("BS-Scout")
@@ -28,9 +29,14 @@ def main() -> int:
         QLabel#detailsHeading { font-size: 18px; font-weight: 600; }
     """)
     window = ExplorerWindow()
-    if args.demo:
+    if args.demo or args.smoke_test:
         window.open_demo()
     window.show()
+    if args.smoke_test:
+        app.processEvents()
+        loaded = window.isVisible() and window.tree.topLevelItemCount() > 0
+        window.close()
+        return 0 if loaded else 1
     return app.exec()
 
 

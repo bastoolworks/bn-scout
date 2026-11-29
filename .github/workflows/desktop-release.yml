@@ -1,0 +1,128 @@
+name: Desktop release
+run-name: Desktop release ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'New preview tag, for example v0.1.0-preview.1'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate the release request
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main || ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]; then
+            echo "::error::Run this workflow on main with a tag such as v0.1.0-preview.1."
+            exit 1
+          fi
+          matches=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" \
+            --jq "map(select(.ref == \"refs/tags/$TAG\")) | length")
+          if [[ "$matches" != 0 ]]; then
+            echo "::error::Tag $TAG already exists. Choose a new preview number."
+            exit 1
+          fi
+
+  build:
+    needs: validate
+    name: Build and test ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: windows-x64
+          - runner: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      QT_QPA_PLATFORM: offscreen
+      ARCHIVE: BS-Scout-${{ inputs.tag }}-${{ matrix.platform }}.zip
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Install dependencies and test
+        run: |
+          python -m pip install -e ".[test,package]"
+          python -m pytest -q
+      - name: Build the desktop app
+        run: python -m PyInstaller --noconfirm --windowed --name BS-Scout --paths src src/bs_scout/__main__.py
+      - name: Zip and launch the macOS package
+        if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          ditto -c -k --keepParent dist/BS-Scout.app "$ARCHIVE"
+          ditto -x -k "$ARCHIVE" extracted
+          codesign --verify --deep --strict extracted/BS-Scout.app
+          extracted/BS-Scout.app/Contents/MacOS/BS-Scout --smoke-test
+      - name: Zip and launch the Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          Compress-Archive -Path dist/BS-Scout -DestinationPath $env:ARCHIVE
+          Expand-Archive -Path $env:ARCHIVE -DestinationPath extracted
+          $app = Start-Process -FilePath extracted/BS-Scout/BS-Scout.exe -ArgumentList '--smoke-test' -PassThru -Wait
+          if ($app.ExitCode -ne 0) {
+            throw "Packaged app smoke test failed with exit code $($app.ExitCode)."
+          }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ matrix.platform }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          path: release
+          merge-multiple: true
+      - name: Publish the tested packages as a prerelease
+        shell: bash
+        run: |
+          cd release
+          windows="BS-Scout-$TAG-windows-x64.zip"
+          macos="BS-Scout-$TAG-macos-arm64.zip"
+          sha256sum "$windows" "$macos" > SHA256SUMS.txt
+          cat > release-notes.md <<'NOTES'
+          Desktop preview for Windows x64 and Apple Silicon macOS. No Python installation is required.
+
+          - Windows: extract the ZIP and launch `BS-Scout.exe` from the extracted `BS-Scout` folder.
+          - macOS: extract the ZIP and open `BS-Scout.app`. This preview is ad-hoc signed and has no Apple notarization. Gatekeeper may require approval.
+          - Windows builds are unsigned and may show a SmartScreen prompt.
+          - Both packages passed the automated tests and launched the offline demo after extraction on GitHub-hosted runners. USB adapter and live BACnet checks require a physical bench.
+          NOTES
+          gh release create "$TAG" "$windows" "$macos" SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "BS-Scout $TAG" --notes-file release-notes.md \
+            --prerelease --draft
+          gh release edit "$TAG" --draft=false
