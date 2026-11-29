@@ -57,3 +57,13 @@ The macOS output is `dist/BS-Scout.app`. On Windows, the expected output is `dis
 Create a branch from the current default branch and open a pull request for review. Describe the engineer’s workflow, how you tested it and any hardware or OS coverage still pending. Use synthetic devices and fixtures. See the [project and agent guidance](AGENTS.md) and the [contribution workflow](.agents/skills/bs-scout-contribute/SKILL.md).
 
 Keep private product specifications outside the checkout. Use the ignored `local/` directory for working copies of site data and template exports. Template exports use JSON, so keep live exports there and use deliberately synthetic JSON for shared fixtures.
+
+## Build a private GitHub prerelease
+
+From an authenticated GitHub CLI session with repository write access, run the workflow on `main` with a new preview tag.
+
+```sh
+gh workflow run desktop-release.yml --repo dimfirst/bs-scout --ref main -f tag=v0.1.0-preview.1
+```
+
+The same command works from an SSH terminal with `gh` installed and authenticated. Pushes do not trigger a release. The workflow tests and builds on Windows x64 and Apple Silicon macOS, launches the extracted packages in offline demo mode, then attaches the ZIPs and SHA-256 checksums to a [GitHub prerelease](https://github.com/dimfirst/bs-scout/releases). Use a new tag for each preview. Check the release notes for signing status and hardware coverage.
