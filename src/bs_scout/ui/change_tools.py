@@ -218,9 +218,9 @@ class ChangeTools:
                             note="\n".join(skipped), accept="Save template"):
                 self.store_template(template)
 
-        capture = partial(make_template, window.live, device, selected, name.strip(),
-                          include_setpoints=True, denied=denied)
-        window.start_operation("custom", capture, "Capturing settings…", timeout=180, completed=save)
+        capture = partial(make_template, window.live, device, selected, name.strip(), denied=denied)
+        window.start_operation("template-capture", capture, "Capturing template…",
+                               timeout=max(180, len(selected) * 15), completed=save)
 
     def choose_points(self, points, *, denied=()):
         candidates = tuple(point for point in points if (prop := template_value_property(point)) is not None

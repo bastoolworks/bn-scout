@@ -11,7 +11,7 @@ from bs_scout.bacnet.reader import ObjectReader
 from bs_scout.changes import Change, Rejected, Setting, Target, command_priority_values, verify_changes, write_selected, write_value
 from bs_scout.explorer import Device, ObjectIdentifier, Point, Property
 from bs_scout.project import Project, load_project, save_project
-from bs_scout.templates import Entry, Profile, Template, compare_template, list_templates, put_template
+from bs_scout.templates import Entry, Profile, Template, compare_template, list_templates, make_template, put_template
 
 
 POINT = Point(ObjectIdentifier("analog-value", 1), "Heating setpoint", "")
@@ -39,6 +39,9 @@ class Bench:
             "object-name": POINT.name,
         }[prop]
 
+    async def _multiple(self, client, device, object_id, props):
+        return {prop: await self._read(client, device, object_id, prop) for prop in props}
+
     async def read_setting(self, client, target):
         if self.behavior.get(target.device.instance) == "offline":
             raise TimeoutError("No response")
@@ -65,9 +68,12 @@ class Bench:
 def test_template_preview_changes_only_differing_compatible_devices():
     devices = tuple(Device(i, f"AHU {i}", (POINT,), str(i)) for i in range(1, 5))
     bench = Bench(devices)
+    description = Entry(POINT.identifier, POINT.name, "description", Setting("Old description", "character_string"))
+    legacy = replace(TEMPLATE, entries=(*TEMPLATE.entries, description))
+    assert Template.load(legacy.data()) == TEMPLATE
 
     async def trial():
-        changes, blocked = await compare_template(bench, TEMPLATE, devices, lambda _: None)
+        changes, blocked = await compare_template(bench, legacy, devices, lambda _: None)
         assert len(blocked) == 1 and "AHU 4" in blocked[0]
         assert [c.old.value for c in changes] == [19.0, 21.0, 22.0]
         bench.behavior[2] = "lost"
@@ -262,6 +268,12 @@ def test_ip_protocol_read_write_readback_and_rebind():
             detail = next(row for row in await adapter.read_properties(target.device, mode)
                           if row.identifier == "present-value")
             assert detail.display_state_value == "Auto"
+            template, skipped = await make_template(adapter, target.device, (mode,), "Loopback", lambda _: None)
+            assert not skipped
+            assert [(entry.property_id, entry.setting.kind, entry.setting.value) for entry in template.entries] == [
+                ("present-value", "unsigned", 3)
+            ]
+            assert template.entries[0].setting.display_value == "Auto"
             assert replace(detail, value=2).display_state_value == "2"
             assert replace(detail, value=4).display_state_value == "4"
             valve = next(point for point in scan.points if point.name == "Valve command")
@@ -591,46 +603,93 @@ def test_serial_binary_priority_array_reads_bulk_or_falls_back_to_indexed_values
     asyncio.run(trial())
 
 
-def test_selected_template_points_capture_eligible_values_without_active_priorities():
+def test_serial_capture_batch_keeps_bacnet_wire_types():
+    import rusty_bacnet as native
+    from bacpypes3.primitivedata import PropertyIdentifier
+
+    from bs_scout.bacnet.serial import SerialAdapter
+
+    class Client:
+        async def read_property_multiple(self, address, objects):
+            assert address == "21"
+            identifier, properties = objects[0]
+            results = {
+                "object-name": native.PropertyValue.character_string("Fixture value"),
+                "present-value": native.PropertyValue.double(25.5),
+                "relinquish-default": native.PropertyValue.double(20.5),
+            }
+            return [{"object_id": identifier, "results": [
+                {"property_id": prop, "value": results.get(str(PropertyIdentifier(prop.to_raw())))}
+                for prop, _ in properties
+            ]}]
+
+    target = Target(Device(1, "Fixture", (), "21"), POINT, "present-value")
+    adapter = SerialAdapter(None)
+    fields = asyncio.run(adapter.read_template_fields(Client(), target))
+    assert fields["object-name"] == "Fixture value"
+    assert fields["present-value"] == Setting(25.5, "double")
+    assert fields["relinquish-default"] == Setting(20.5, "double")
+
+
+@pytest.mark.parametrize("bulk_supported", [True, False])
+def test_selected_template_points_capture_eligible_values_without_active_priorities(bulk_supported):
     from bs_scout.changes import MissingProperty
-    from bs_scout.templates import make_template
 
     setpoint = Point(ObjectIdentifier("analog-value", 1), "Setpoint", "")
     mode = Point(ObjectIdentifier("binary-value", 2), "Mode", "", commandable=True)
+    blocked = Point(ObjectIdentifier("analog-value", 3), "Unknown priority mode", "")
     device = Device(1, "Fixture", ())
-    probed = []
+    scalar, bulk, progress = [], [], []
+    profile = {"vendor-identifier": 1, "model-name": "Fixture", "firmware-revision": "1.0"}
+    points = {
+        str(setpoint.identifier): {"object-name": "Setpoint", "units": "degrees-celsius",
+                                   "present-value": Setting(19.0, "real")},
+        str(mode.identifier): {"object-name": "Mode", "relinquish-default": Setting(0, "enumerated"),
+                               "inactive-text": "Off", "active-text": "On"},
+        str(blocked.identifier): {"object-name": blocked.name, "present-value": Setting(22.0, "real")},
+    }
 
-    class Controller:
+    class Controller(ObjectReader):
         @asynccontextmanager
         async def client(self):
             yield self
 
+        async def _multiple(self, _client, _device, identifier, props, *, typed=()):
+            bulk.append((identifier, props))
+            assert "description" not in props
+            if not bulk_supported:
+                return None
+            fields = profile if identifier == "device,1" else points[identifier]
+            return {prop: fields[prop] for prop in props if prop in fields}
+
         async def _read(self, _client, _device, identifier, prop):
-            if prop == "object-name":
-                return {str(setpoint.identifier): setpoint.name, str(mode.identifier): mode.name}[identifier]
-            return {"vendor-identifier": 1, "model-name": "Fixture", "firmware-revision": "1.0"}[prop]
+            scalar.append((identifier, prop))
+            assert prop != "description"
+            fields = profile if identifier == "device,1" else points[identifier]
+            return fields.get(prop)
 
-        async def require_write_mode(self, _client, target):
-            probed.append(target.point.identifier)
-
-        async def read_setting(self, _client, target):
-            if target.property_id == "description":
-                assert target.point is mode
-                return Setting("Fan mode", "character_string")
-            if target.property_id == "relinquish-default" and target.point is setpoint:
+        async def _setting_value(self, _client, _device, identifier, prop, index=None):
+            scalar.append((identifier, prop))
+            if prop == "priority-array":
+                assert index == 0
+                if identifier == str(blocked.identifier):
+                    raise TimeoutError("No response")
                 raise MissingProperty("Unknown property")
-            if target.property_id == "present-value":
-                assert target.point is setpoint
-                return Setting(19.0, "real", "degrees-celsius")
-            return Setting(0, "enumerated", states=("Off", "On"))
+            return points[identifier][prop]
 
-    result, skipped = asyncio.run(make_template(Controller(), device, (setpoint, mode), "Fixture", lambda _: None,
-                                                 include_setpoints=True,
-                                                 denied={(setpoint.identifier, "description")}))
-    assert probed == [setpoint.identifier]
+    controller = Controller()
+    result, skipped = asyncio.run(make_template(controller, device, (setpoint, mode, blocked), "Fixture",
+                                                 progress.append))
+    assert progress == [(0, 3), (1, 3), (2, 3), (3, 3)]
     assert [(entry.identifier, entry.property_id, entry.setting.value) for entry in result.entries] == [
         (setpoint.identifier, "present-value", 19.0),
-        (mode.identifier, "description", "Fan mode"),
         (mode.identifier, "relinquish-default", 0),
     ]
-    assert not skipped
+    assert len(skipped) == 1 and blocked.name in skipped[0] and "No response" in skipped[0]
+    if bulk_supported:
+        assert len(bulk) == 4
+        assert scalar == [(str(setpoint.identifier), "priority-array"), (str(blocked.identifier), "priority-array")]
+    else:
+        assert len(bulk) == 2
+        assert (str(setpoint.identifier), "relinquish-default") not in scalar
+        assert (str(mode.identifier), "present-value") not in scalar

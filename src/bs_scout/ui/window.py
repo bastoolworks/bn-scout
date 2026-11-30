@@ -33,6 +33,7 @@ from bs_scout.ui.scan_progress import ScanProgress
 
 DEVICE_OBJECT_ROLE = Qt.ItemDataRole.UserRole + 1
 SCAN_OPERATIONS = {"discover", "refresh", "points"}
+PROGRESS_OPERATIONS = SCAN_OPERATIONS | {"template-capture", "custom"}
 SELECTION_READS = {"read", "device-read", "multi-read"}
 DIRECT_VALUE_TYPES = {
     "analog-value", "binary-value", "multi-state-value", "integer-value", "positive-integer-value",
@@ -470,7 +471,7 @@ class ExplorerWindow(QMainWindow):
                 self.job.start()
 
     def set_operation_status(self, kind, message):
-        if kind in SCAN_OPERATIONS:
+        if kind in PROGRESS_OPERATIONS:
             self.scan_status.setText(message)
             self.scan_status.setProperty("failed", False)
             if message:
@@ -1242,8 +1243,10 @@ class ExplorerWindow(QMainWindow):
         scanning = not idle and self.job.kind in SCAN_OPERATIONS
         can_cancel = not idle and not writing and self.job.generation == self.generation
         self.cancel_read_action.setEnabled(can_cancel)
-        self.scan_progress.setVisible(scanning and can_cancel)
-        self.scan_cancel_button.setVisible(scanning and can_cancel)
+        show_progress = not idle and self.job.kind in PROGRESS_OPERATIONS and self.job.generation == self.generation
+        self.scan_progress.setVisible(show_progress)
+        self.scan_cancel_button.setText("Cancel scan" if scanning else "Cancel")
+        self.scan_cancel_button.setVisible(show_progress and can_cancel)
 
     def start_operation(self, kind, operation, message, *, timeout, completed=None, progress=None, writing=False):
         if self.job is not None:
@@ -1264,7 +1267,7 @@ class ExplorerWindow(QMainWindow):
         job.started_at = monotonic()
         self.timer.start()
         self.update_elapsed()
-        if kind in SCAN_OPERATIONS:
+        if kind in PROGRESS_OPERATIONS:
             self.scan_progress.reset_scan()
         self.set_operation_status(kind, message)
         self.update_actions()
@@ -1464,6 +1467,10 @@ class ExplorerWindow(QMainWindow):
                 self.scan_status.setText(f"Reading points across the network… {len(job.scan_items)} objects found.")
             else:
                 self.reconcile_points(self.devices[result[1]], result[2])
+        elif job.kind == "template-capture":
+            completed, total = result
+            self.scan_progress.set_work(completed, total)
+            self.scan_status.setText(f"Capturing template… {completed} of {total} points checked.")
         elif job.kind == "points":
             if isinstance(result, tuple):
                 self.scan_progress.set_work(*result)
@@ -1480,7 +1487,11 @@ class ExplorerWindow(QMainWindow):
         if job.generation != self.generation:
             return
         if job.completed is not None:
-            if job.kind not in {"multi-read", "multi-write", "priority-read"}:
+            if job.kind == "template-capture":
+                template, skipped = result
+                total = len(template.entries) + len(skipped)
+                self.set_operation_status(job.kind, f"Captured {len(template.entries)} of {total} point values.")
+            elif job.kind not in {"multi-read", "multi-write", "priority-read"}:
                 self.set_operation_status(job.kind, "Operation complete.")
             job.outcome = (result,)
         elif job.kind == "discover":
@@ -1536,7 +1547,8 @@ class ExplorerWindow(QMainWindow):
             elif job.kind == "inline-write":
                 self.status.setText(f"Value hasn’t been recorded or could not be verified. {message}")
             else:
-                contexts = {"discover": "Discovery failed", "refresh": "Tree refresh failed"}
+                contexts = {"discover": "Discovery failed", "refresh": "Tree refresh failed",
+                            "template-capture": "Could not capture the template"}
                 if job.kind == "points":
                     root = self.devices.get(job.device_key)
                     if self.tree.currentItem() is root:
@@ -1548,11 +1560,11 @@ class ExplorerWindow(QMainWindow):
                 else:
                     context = contexts.get(job.kind, "Operation failed")
                 # Keep a successful scan summary beside a point error, but only one failure.
-                if self.scan_status.property("failed") and job.kind not in SCAN_OPERATIONS:
+                if self.scan_status.property("failed") and job.kind not in PROGRESS_OPERATIONS:
                     self.scan_status.clear()
                     self.scan_status.setProperty("failed", False)
                 self.set_operation_status(job.kind, f"{context}. {message}")
-                if job.kind in SCAN_OPERATIONS:
+                if job.kind in PROGRESS_OPERATIONS:
                     self.scan_status.setProperty("failed", True)
 
     @Slot()

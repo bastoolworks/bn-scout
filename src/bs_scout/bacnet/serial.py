@@ -145,7 +145,7 @@ class SerialAdapter(ObjectReader):
         return Real(value) if result.tag == "real" else value
 
     @classmethod
-    async def _multiple(cls, client, device, object_id, props):
+    async def _multiple(cls, client, device, object_id, props, *, typed=()):
         identifier, _ = cls._identifiers(object_id, "object-name")
         properties = [(cls._identifiers(object_id, prop)[1], None) for prop in props]
         try:
@@ -158,7 +158,7 @@ class SerialAdapter(ObjectReader):
             if not isinstance(value, native.PropertyValue):
                 continue
             prop = str(PropertyIdentifier(item["property_id"].to_raw()))
-            result[prop] = cls._normalise(value, prop)
+            result[prop] = cls.primitive_setting(value) if prop in typed else cls._normalise(value, prop)
         return result
 
     @staticmethod
@@ -181,9 +181,15 @@ class SerialAdapter(ObjectReader):
         if prop == "object-identifier" and result.tag == "object_identifier":
             if result.value.object_type == native.ObjectType.DEVICE:
                 return Setting(result.value.instance, "device_instance")
-        if result.tag not in {"null", "character_string", "real", "double", "unsigned", "signed", "enumerated", "boolean"}:
-            raise ValueError(f"Unsupported BACnet value for {prop}.")
-        return Setting(result.value, result.tag)
+        if (setting := cls.primitive_setting(result)) is not None:
+            return setting
+        raise ValueError(f"Unsupported BACnet value for {prop}.")
+
+    @staticmethod
+    def primitive_setting(result):
+        if result.tag in {"null", "character_string", "real", "double", "unsigned", "signed", "enumerated", "boolean"}:
+            return Setting(result.value, result.tag)
+        return None
 
     async def write_setting(self, client, target, setting):
         await self.require_write_mode(client, target)

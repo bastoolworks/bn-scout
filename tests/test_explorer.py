@@ -344,6 +344,48 @@ def test_discovery_progress_stays_under_toolbar_when_selection_changes():
         app.processEvents()
 
 
+def test_template_capture_shows_progress_and_can_cancel():
+    from types import SimpleNamespace
+
+    app = QApplication.instance() or QApplication([])
+    window = ExplorerWindow()
+    window.show()
+    finish = Event()
+    outcomes = []
+
+    async def capture(publish):
+        publish((1, 3))
+        while not finish.is_set():
+            await asyncio.sleep(0.01)
+        return SimpleNamespace(entries=(object(), object())), ("A point was skipped.",)
+
+    try:
+        app.processEvents()
+        height = window.scan_panel.height()
+        window.start_operation("template-capture", capture, "Capturing template…", timeout=5,
+                               completed=outcomes.append)
+        wait_for(lambda: window.scan_progress.maximum() == 3)
+        assert window.scan_progress.isVisible() and window.scan_progress.value() == 1
+        assert "1 of 3 points checked" in window.scan_status.text()
+        assert window.scan_cancel_button.isVisible()
+        assert window.scan_panel.height() == height
+        window.scan_cancel_button.click()
+        wait_for(lambda: window.job is None)
+        assert outcomes == []
+        assert not window.scan_progress.isVisible()
+
+        window.start_operation("template-capture", capture, "Capturing template…", timeout=5,
+                               completed=outcomes.append)
+        finish.set()
+        wait_for(lambda: bool(outcomes))
+        assert window.scan_status.text() == "Captured 2 of 3 point values."
+        assert not window.scan_progress.isVisible()
+        assert window.scan_panel.height() == height
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_device_summary_separates_routed_and_direct_addresses():
     from bs_scout.explorer import Device
 

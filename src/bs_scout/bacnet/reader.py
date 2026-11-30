@@ -353,32 +353,56 @@ class ObjectReader:
             prop, data_type, states if state_value else (), state_text if state_value else (),
         )
 
-    async def read_setting(self, client, target):
+    async def read_template_fields(self, client, target):
+        values = (target.property_id,)
+        if target.property_id == "present-value":
+            values += ("relinquish-default",)
+        properties = ("object-name", "units", *values)
+        kind = target.point.identifier.object_type
+        if kind in BINARY_OBJECT_TYPES:
+            properties += BINARY_TEXT_PROPERTIES
+        elif kind.startswith("multi-state-"):
+            properties += ("state-text", "number-of-states")
+        return await self._multiple(client, target.device, str(target.point.identifier), properties, typed=values)
+
+    async def read_setting(self, client, target, *, fields=None):
         device_setting = (target.point.identifier.object_type == "device"
                           and target.property_id in {"object-identifier", "object-name", "max-manager"})
         if not device_setting and target.property_id not in {"description", "present-value", "relinquish-default"}:
             raise ValueError("This property is outside the editable setting types.")
         object_id = str(target.point.identifier)
-        raw = await self._setting_value(client, target.device, object_id, target.property_id)
+        fields = fields or {}
+        raw = fields.get(target.property_id)
+        if raw is None:
+            raw = await self._setting_value(client, target.device, object_id, target.property_id)
         if device_setting:
             return raw
         if target.property_id == "description":
             if raw.kind != "character_string":
                 raise ValueError("The description is not BACnet text.")
             return raw
-        units = await self._read(client, target.device, object_id, "units")
+        async def metadata(prop):
+            if prop in fields:
+                return fields[prop]
+            return await self._read(client, target.device, object_id, prop)
+
+        kind = target.point.identifier.object_type
+        # BACnet binary and multi-state values do not use EngineeringUnits.
+        if fields and (kind in BINARY_OBJECT_TYPES or kind.startswith("multi-state-")):
+            units = fields.get("units")
+        else:
+            units = await metadata("units")
         states = ()
         state_count = None
-        kind = target.point.identifier.object_type
         if kind in BINARY_OBJECT_TYPES:
-            labels = [await self._read(client, target.device, object_id, prop) for prop in BINARY_TEXT_PROPERTIES]
+            labels = [await metadata(prop) for prop in BINARY_TEXT_PROPERTIES]
             states = binary_state_labels(*labels)
         elif kind.startswith("multi-state-"):
-            labels = await self._read(client, target.device, object_id, "state-text")
+            labels = await metadata("state-text")
             if labels:
                 states = tuple(map(str, labels))
             else:
-                count = await self._read(client, target.device, object_id, "number-of-states")
+                count = await metadata("number-of-states")
                 if not isinstance(count, int) or count < 1:
                     raise ValueError("The controller did not report its state count.")
                 state_count = int(count)

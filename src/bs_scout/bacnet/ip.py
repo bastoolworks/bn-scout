@@ -192,7 +192,7 @@ class IPAdapter(ObjectReader):
             return None
 
     @staticmethod
-    async def _multiple(app, device, object_id, props):
+    async def _multiple(app, device, object_id, props, *, typed=()):
         try:
             result = await asyncio.wait_for(
                 app.read_property_multiple(device.address, [(object_id, list(props))]), timeout=2
@@ -202,7 +202,8 @@ class IPAdapter(ObjectReader):
         if not isinstance(result, list):
             return None
         return {
-            str(prop): value for _, prop, _, value in result
+            str(prop): IPAdapter.primitive_setting(value) if str(prop) in typed else value
+            for _, prop, _, value in result
             if value is not None and not isinstance(value, (ErrorRejectAbortNack, ErrorType))
         }
 
