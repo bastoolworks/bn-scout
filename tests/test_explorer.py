@@ -881,6 +881,8 @@ def test_inline_multiwrite_shows_actual_values_and_lists_failed_targets(tmp_path
 
         def __init__(self):
             self.writes = []
+            self.check_second = Event()
+            self.write_second = Event()
 
         @asynccontextmanager
         async def client(self):
@@ -900,12 +902,17 @@ def test_inline_multiwrite_shows_actual_values_and_lists_failed_targets(tmp_path
 
         async def read_setting(self, _client, target):
             number = target.point.identifier.instance
+            if number == 2:
+                while not self.check_second.is_set():
+                    await asyncio.sleep(0.01)
             return Setting(self.values[number], "real", self.units[number])
 
         async def write_setting(self, _client, target, setting):
             number = target.point.identifier.instance
             self.writes.append((number, setting.value))
             if number == 2:
+                while not self.write_second.is_set():
+                    await asyncio.sleep(0.01)
                 raise Rejected("write-access-denied")
             self.values[number] = setting.value
 
@@ -943,7 +950,17 @@ def test_inline_multiwrite_shows_actual_values_and_lists_failed_targets(tmp_path
         editor = next(widget for widget in window.details.findChildren(QLineEdit) if widget.isVisible())
         editor.setText("30")
         QTest.keyClick(editor, Qt.Key.Key_Return)
+        wait_for(lambda: "1 of 2 checked" in window.scan_status.text())
+        assert window.scan_progress.isVisible() and window.scan_progress.value() == 1
+        assert window.scan_progress.maximum() == 4
+        assert not window.scan_cancel_button.isVisible()
+        controller.check_second.set()
+        wait_for(lambda: "1 of 2 processed" in window.scan_status.text())
+        assert window.scan_progress.value() == 3
+        controller.write_second.set()
         wait_for(lambda: window.job is None and dialogs[-1][0] == "Writes not verified")
+        assert not window.scan_progress.isVisible()
+        assert not window.scan_status.text()
         assert controller.writes == [(1, 30.0), (2, 30.0)]
         assert dialogs[-1][2] == [("Fixture (101)", "AV2 · Point 2", "present-value", "write-access-denied")]
         assert controller.values[1] == 30.0 and controller.values[2] == 25.0
@@ -953,6 +970,8 @@ def test_inline_multiwrite_shows_actual_values_and_lists_failed_targets(tmp_path
         wait_for(lambda: window.job is None and window.multi_ready)
         assert [window.details.item(i, 0).text() for i in range(window.details.rowCount())] == ["Description"]
     finally:
+        controller.check_second.set()
+        controller.write_second.set()
         window.dirty = False
         window.close()
         app.processEvents()

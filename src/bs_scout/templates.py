@@ -106,15 +106,17 @@ def library(path: Path):
 
 def put_template(path, template, *, original=None, replace=False):
     template = Template.load(template.data())
-    if not template.entries:
+    if not template.entries and original is None:
         raise ValueError("A template requires at least one point value.")
     database = library(path)
     try:
         with database:
+            if original is not None:
+                removed = database.execute("DELETE FROM templates WHERE name = ?", (original,))
+                if removed.rowcount != 1:
+                    raise ValueError("The original template is no longer in the library.")
             if replace:
                 database.execute("DELETE FROM templates WHERE name = ?", (template.name,))
-            if original:
-                database.execute("DELETE FROM templates WHERE name = ?", (original,))
             database.execute("INSERT INTO templates VALUES (?, ?)",
                              (template.name, json.dumps(template.data(), allow_nan=False)))
     finally:

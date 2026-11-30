@@ -33,7 +33,7 @@ from bs_scout.ui.scan_progress import ScanProgress
 
 DEVICE_OBJECT_ROLE = Qt.ItemDataRole.UserRole + 1
 SCAN_OPERATIONS = {"discover", "refresh", "points"}
-PROGRESS_OPERATIONS = SCAN_OPERATIONS | {"template-capture", "custom"}
+PROGRESS_OPERATIONS = SCAN_OPERATIONS | {"template-capture", "custom", "inline-write", "multi-write"}
 SELECTION_READS = {"read", "device-read", "multi-read"}
 DIRECT_VALUE_TYPES = {
     "analog-value", "binary-value", "multi-state-value", "integer-value", "positive-integer-value",
@@ -1011,7 +1011,7 @@ class ExplorerWindow(QMainWindow):
             return
         self.start_operation(
             "inline-write", lambda _publish: write_value(adapter, target, requested, expected_states=prop.states),
-            "", timeout=40, writing=True,
+            "Writing and verifying value…", timeout=40, writing=True,
             completed=lambda outcome: self.finish_inline_write(outcome, prop)
         )
 
@@ -1126,12 +1126,32 @@ class ExplorerWindow(QMainWindow):
             entries = tuple((replace(target, priority=priority), prop) for target, prop in entries)
             write = command_priority_values
         pending = dict(entries)
+        total = len(pending)
+        if total == 0:
+            return
+        preflight_count = total if priority is None else 0
+        prepared = 0
         failures = []
         effective_notes = []
 
+        def update_progress():
+            completed = total - len(pending)
+            self.scan_progress.set_work(prepared + completed, preflight_count + total)
+            if prepared < preflight_count:
+                message = f"Checking current values… {prepared} of {total} checked."
+            else:
+                message = f"Writing and verifying… {completed} of {total} processed."
+            self.scan_status.setText(message)
+
         def progress(result):
+            nonlocal prepared
+            if isinstance(result, int):
+                prepared = result
+                update_progress()
+                return
             target, outcome, error = result
             prop = pending.pop(target)
+            update_progress()
             if outcome is not None:
                 self.cache_write_outcome(outcome, prop)
                 if outcome.state in {"Verified", "Unchanged"}:
@@ -1162,8 +1182,15 @@ class ExplorerWindow(QMainWindow):
                 self.status.clear()
                 self.status.setToolTip("")
 
-        self.start_operation("multi-write", lambda publish: write(adapter, entries, requested, publish),
-                             "", timeout=None, completed=finished, progress=progress, writing=True)
+        def run(publish):
+            if priority is None:
+                return write(adapter, entries, requested, publish, preflight=publish)
+            return write(adapter, entries, requested, publish)
+
+        message = "Checking current values…" if priority is None else "Writing and verifying…"
+        self.start_operation("multi-write", run, message, timeout=None, completed=finished,
+                             progress=progress, writing=True)
+        update_progress()
 
     def filter_tree(self):
         query = self.tree_filter.text().strip().casefold()
@@ -1491,7 +1518,9 @@ class ExplorerWindow(QMainWindow):
                 template, skipped = result
                 total = len(template.entries) + len(skipped)
                 self.set_operation_status(job.kind, f"Captured {len(template.entries)} of {total} point values.")
-            elif job.kind not in {"multi-read", "multi-write", "priority-read"}:
+            elif job.kind in {"inline-write", "multi-write"}:
+                self.scan_status.clear()
+            elif job.kind not in {"multi-read", "priority-read"}:
                 self.set_operation_status(job.kind, "Operation complete.")
             job.outcome = (result,)
         elif job.kind == "discover":
@@ -1543,8 +1572,10 @@ class ExplorerWindow(QMainWindow):
             if job.kind == "priority-read":
                 job.outcome = ((),)
             elif job.kind == "multi-write":
+                self.scan_status.clear()
                 job.outcome = (message,)
             elif job.kind == "inline-write":
+                self.scan_status.clear()
                 self.status.setText(f"Value hasn’t been recorded or could not be verified. {message}")
             else:
                 contexts = {"discover": "Discovery failed", "refresh": "Tree refresh failed",

@@ -444,9 +444,63 @@ def test_edit_selection_previews_mixed_values_and_reports_verified_results(monke
             QTest.qWait(10)
         assert [dialog[0] for dialog in dialogs] == ["Current settings", "Preview changes", "Write results"]
         assert "…" in dialogs[0][3]["note"]
-        assert dialogs[1][2][0][2:] == ["19.0", "21.0", "22.0"]
-        assert [row[1] for row in dialogs[2][2]] == ["Verified", "Verified"]
+        assert dialogs[1][1] == ("Point", "Property", "New value", "AHU 1 (1)", "AHU 2 (2)", "AHU 3 (3)")
+        assert dialogs[1][2][0] == ["AV1 · Heating setpoint", "Relinquish default", "19.0", "19.0", "21.0", "22.0"]
+        assert dialogs[1][3]["center_values"]
+        assert dialogs[2][1] == ("Point", "Property", "Device", "Result", "Actual value")
+        assert [row[3] for row in dialogs[2][2]] == ["Verified", "Verified"]
+        assert dialogs[2][2][0] == ("AV1 · Heating setpoint", "Relinquish default", "AHU 2 (2)", "Verified", "19.0")
+        assert dialogs[2][3]["center_values"] and dialogs[2][3]["dismiss"].name == "Ok"
         assert bench.writes == [(2, 19.0), (3, 19.0)]
+    finally:
+        window.dirty = False
+        window.close()
+        app.processEvents()
+
+
+def test_template_library_renames_saved_and_project_copies(tmp_path, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QInputDialog, QListWidget, QPushButton
+    from bs_scout.ui.window import ExplorerWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = ExplorerWindow()
+    tools = window.change_tools
+    tools.library = tmp_path / "templates.sqlite3"
+    embedded = replace(TEMPLATE, name="Embedded")
+    put_template(tools.library, TEMPLATE)
+    window.project_templates = {TEMPLATE.name: TEMPLATE, embedded.name: embedded}
+    actions = []
+    warnings = []
+    monkeypatch.setattr(tools, "warn", warnings.append)
+
+    def rename(name, new_name):
+        monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *args, **kwargs: (new_name, True)))
+
+        def select():
+            dialog = app.activeModalWidget()
+            buttons = dialog.findChildren(QPushButton)
+            actions[:] = [button.text() for button in buttons]
+            listing = dialog.findChild(QListWidget)
+            listing.setCurrentRow(next(row for row in range(listing.count()) if listing.item(row).text() == name))
+            next(button for button in buttons if button.text() == "Rename").click()
+
+        QTimer.singleShot(0, select)
+        tools.show_library()
+
+    try:
+        rename(TEMPLATE.name, "Embedded")
+        assert warnings == ["A template with that name already exists."]
+        assert list_templates(tools.library) == (TEMPLATE,)
+        rename(TEMPLATE.name, " Heating preview ")
+        renamed = replace(TEMPLATE, name="Heating preview")
+        assert actions == ["Rename", "Import", "Export", "Apply to selection"]
+        assert list_templates(tools.library) == (renamed,)
+        assert window.project_templates == {renamed.name: renamed, embedded.name: embedded}
+        rename(embedded.name, "Project only")
+        assert list_templates(tools.library) == (renamed,)
+        assert sorted(window.project_templates) == ["Heating preview", "Project only"]
+        assert window.dirty
     finally:
         window.dirty = False
         window.close()

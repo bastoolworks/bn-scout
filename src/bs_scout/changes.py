@@ -139,11 +139,11 @@ def property_units(units):
     return "degrees-celsius" if units == "°C" else units
 
 
-async def write_selected(adapter, entries, requested, publish):
+async def write_selected(adapter, entries, requested, publish, *, preflight=None):
     """Resolve live datatypes before writing, then verify each target independently."""
     changes = []
     async with adapter.client() as client:
-        for target, prop in entries:
+        for checked, (target, prop) in enumerate(entries, 1):
             try:
                 current = await adapter.read_setting(client, target)
                 observed = prop.binary_state if prop.states else current.parse(str(prop.value))
@@ -165,6 +165,9 @@ async def write_selected(adapter, entries, requested, publish):
                 changes.append(Change(target, current, replace(current, value=value)))
             except (OSError, TimeoutError, ValueError, Rejected) as error:
                 publish((target, None, str(error) or type(error).__name__))
+            finally:
+                if preflight is not None:
+                    preflight(checked)
 
         if changes and any(not change.old.compatible(changes[0].old) for change in changes):
             for change in changes:
