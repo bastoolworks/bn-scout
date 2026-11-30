@@ -101,8 +101,10 @@ def test_project_round_trip_keeps_templates_and_last_good_file(tmp_path, monkeyp
     path = tmp_path / "bench.bsscout"
     binary = Point(ObjectIdentifier("binary-value", 1), "Damper", "",
                    present_value=Property("Present value", 1, states=("Closed", "Open")))
+    mode = Point(ObjectIdentifier("multi-state-value", 1), "Mode", "",
+                 present_value=Property("Present value", 2, state_text=("Off", "Auto", "Manual")))
     project = Project(IPConnection(IPv4Interface("192.0.2.1/24"), 47808),
-                      (Device(42, "AHU", (POINT, binary), "192.0.2.2", "2026-01-01T00:00:00Z"),),
+                      (Device(42, "AHU", (POINT, binary, mode), "192.0.2.2", "2026-01-01T00:00:00Z"),),
                       (TEMPLATE,))
     save_project(path, project)
     assert load_project(path) == project
@@ -174,6 +176,7 @@ def test_ip_protocol_read_write_readback_and_rebind():
     from bacpypes3.argparse import SimpleArgumentParser
     from bacpypes3.local.analog import AnalogOutputObject, AnalogValueObject, AnalogValueObjectCmd
     from bacpypes3.local.binary import BinaryOutputObject, BinaryValueObject
+    from bacpypes3.local.multistate import MultiStateValueObject
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as first, socket.socket(
         socket.AF_INET, socket.SOCK_DGRAM
@@ -217,6 +220,10 @@ def test_ip_protocol_read_write_readback_and_rebind():
             relinquishDefault="inactive", inactiveText="Open", activeText="Close", polarity="normal",
             statusFlags=[0, 0, 0, 0], outOfService=False,
         ))
+        server.add_object(MultiStateValueObject(
+            objectIdentifier=("multi-state-value", 1), objectName="Operating mode", presentValue=3,
+            numberOfStates=3, stateText=["Off", "", "Auto"], statusFlags=[0, 0, 0, 0], outOfService=False,
+        ))
         adapter = IPAdapter(IPConnection(IPv4Interface("127.0.0.1/32"), client_port))
         target = Target(Device(101, "Loopback fixture", (POINT,), f"127.0.0.1:{server_port}"),
                         POINT, "present-value")
@@ -249,6 +256,14 @@ def test_ip_protocol_read_write_readback_and_rebind():
             scan = await adapter.scan_points(target.device, lambda _: None)
             assert next(point for point in scan.points if point.name == "Commandable setpoint").commandable
             assert not next(point for point in scan.points if point.name == "Second setpoint").commandable
+            mode = next(point for point in scan.points if point.name == "Operating mode")
+            assert mode.present_value.value == 3
+            assert mode.present_value.display_state_value == "Auto"
+            detail = next(row for row in await adapter.read_properties(target.device, mode)
+                          if row.identifier == "present-value")
+            assert detail.display_state_value == "Auto"
+            assert replace(detail, value=2).display_state_value == "2"
+            assert replace(detail, value=4).display_state_value == "4"
             valve = next(point for point in scan.points if point.name == "Valve command")
             valve_target = replace(target, point=valve)
             valve_command = replace(valve_target, priority=16)

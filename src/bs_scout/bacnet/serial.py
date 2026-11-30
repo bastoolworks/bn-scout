@@ -137,7 +137,9 @@ class SerialAdapter(ObjectReader):
         if prop == "property-list":
             return tuple(str(PropertyIdentifier(item.value)) for item in value)
         if prop == "state-text":
-            return tuple(item.value for item in value)
+            if not isinstance(value, (list, tuple)):
+                return None
+            return tuple(getattr(item, "value", item) for item in value)
         if prop == "units":
             return str(EngineeringUnits(value))
         return Real(value) if result.tag == "real" else value

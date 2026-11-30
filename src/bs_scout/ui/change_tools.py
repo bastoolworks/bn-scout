@@ -244,7 +244,7 @@ class ChangeTools:
         listing.setColumnWidth(1, 190)
         for row, point in enumerate(candidates):
             prop = point.present_value or next((entry for entry in point.properties if entry.identifier == "present-value"), None)
-            value = f"{prop.display_value} {prop.display_units}".rstrip() if prop is not None else "—"
+            value = f"{prop.display_state_value} {prop.display_units}".rstrip() if prop is not None else "—"
             for column, text in enumerate((point.label, value)):
                 item = QTableWidgetItem(text)
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)

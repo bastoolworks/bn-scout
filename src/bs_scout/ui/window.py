@@ -1085,7 +1085,8 @@ class ExplorerWindow(QMainWindow):
         actual = outcome.effective if target.priority is not None else outcome.actual
         if root is not None and actual is not None and actual.value is not None:
             confirmed = replace(prop, value=actual.value, data_type=actual.kind,
-                                states=actual.states if prop.states else ())
+                                states=actual.states if prop.states else (),
+                                state_text=actual.states if actual.kind == "unsigned" else ())
             device = self.device_for(root)
             is_self = target.point.identifier == device.object_identifier
             point = (self.device_object(root) if is_self

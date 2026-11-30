@@ -101,6 +101,7 @@ class Property:
     identifier: str = ""
     data_type: str = ""
     states: tuple[str, ...] = ()
+    state_text: tuple[str, ...] = ()
 
     @property
     def binary_state(self) -> int | None:
@@ -109,6 +110,14 @@ class Property:
     @property
     def display_units(self) -> str:
         return UNIT_SYMBOLS.get(self.units, self.units)
+
+    @property
+    def display_state_value(self) -> str:
+        if type(self.value) is int and 1 <= self.value <= len(self.state_text):
+            label = self.state_text[self.value - 1]
+            if label:
+                return label
+        return self.display_value
 
     @property
     def display_value(self) -> str:

@@ -13,6 +13,13 @@ from bs_scout.explorer import BINARY_OBJECT_TYPES, ObjectIdentifier, Point, Prop
 BINARY_TEXT_PROPERTIES = ("inactive-text", "active-text")
 
 
+def multi_state_labels(labels):
+    if not isinstance(labels, (list, tuple)):
+        return ()
+    # Keep empty entries in place so that subsequent labels retain their BACnet index.
+    return tuple(str(label) if isinstance(label, str) and label.strip() else "" for label in labels)
+
+
 @dataclass(frozen=True)
 class PointScan:
     points: tuple[Point, ...]
@@ -153,12 +160,16 @@ class ObjectReader:
     async def _load_point_names(self, client, device, points, publish, bulk_available, *, attempted=None):
         for point in points:
             target = str(point.identifier)
-            is_binary = point.identifier.object_type in BINARY_OBJECT_TYPES
+            kind = point.identifier.object_type
+            is_binary = kind in BINARY_OBJECT_TYPES
+            is_multi_state = kind.startswith("multi-state-")
             properties = ("object-name", "description", "present-value", "units")
-            if point.identifier.object_type.endswith("-value"):
+            if kind.endswith("-value"):
                 properties += ("relinquish-default",)
             if is_binary:
                 properties += BINARY_TEXT_PROPERTIES
+            elif is_multi_state:
+                properties += ("state-text",)
             fields = await self._multiple(client, device, target, properties) if bulk_available else None
             if fields is None:
                 bulk_available = False
@@ -170,7 +181,7 @@ class ObjectReader:
                     fields["description"] = await self._read(client, device, target, "description")
             if name is not None:
                 value, units = fields.get("present-value"), fields.get("units")
-                if value is None and not bulk_available and point.identifier.object_type.startswith(
+                if value is None and not bulk_available and kind.startswith(
                     ("analog-", "binary-", "multi-state-")
                 ):
                     value = await self._read(client, device, target, "present-value")
@@ -182,7 +193,13 @@ class ObjectReader:
                         for prop in BINARY_TEXT_PROPERTIES:
                             fields[prop] = await self._read(client, device, target, prop)
                     states = binary_state_labels(*(fields.get(prop) for prop in BINARY_TEXT_PROPERTIES))
-                summary = self.format_property("present-value", value, units, states=states) if value is not None else None
+                state_text = ()
+                if is_multi_state and value is not None:
+                    state_text = multi_state_labels(fields.get("state-text"))
+                    if not state_text:
+                        state_text = multi_state_labels(await self._read(client, device, target, "state-text"))
+                summary = (self.format_property("present-value", value, units, states=states, state_text=state_text)
+                           if value is not None else None)
                 publish(replace(point, name=str(name), description=str(fields.get("description") or ""),
                                 present_value=summary, commandable=fields.get("relinquish-default") is not None))
             if attempted is not None:
@@ -253,8 +270,11 @@ class ObjectReader:
                        "application-software-version", "system-status", "protocol-revision"),
         }.get(point.identifier.object_type, ("status-flags", "out-of-service", "reliability", "relinquish-default"))
         is_binary = point.identifier.object_type in BINARY_OBJECT_TYPES
+        is_multi_state = point.identifier.object_type.startswith("multi-state-")
         if is_binary:
             extra += BINARY_TEXT_PROPERTIES
+        elif is_multi_state:
+            extra += ("state-text",)
         async with (self.client() if client is None else nullcontext(client)) as app:
             properties = await self._multiple(app, device, target, ("all",)) or {}
             if "object-name" not in properties:
@@ -271,6 +291,10 @@ class ObjectReader:
                         pass
                 else:
                     await self.read_fallback_properties(app, device, target, (*primary, *extra), properties)
+            elif is_multi_state and "state-text" not in properties:
+                state_text = await self._read(app, device, target, "state-text")
+                if state_text is not None:
+                    properties["state-text"] = state_text
             if properties.get("object-name") is None:
                 raise TimeoutError("The object did not respond.")
             if "present-value" not in properties and point.identifier.object_type.startswith(
@@ -281,9 +305,9 @@ class ObjectReader:
                     properties["present-value"] = value
             properties["object-identifier"] = target
             states = binary_state_labels(*(properties.get(prop) for prop in BINARY_TEXT_PROPERTIES)) if is_binary else ()
+            state_text = multi_state_labels(properties.get("state-text")) if is_multi_state else ()
             return tuple(
-                self.format_property(prop, value, properties.get("units"),
-                                     states=states if prop in {"present-value", "relinquish-default"} else ())
+                self.format_property(prop, value, properties.get("units"), states=states, state_text=state_text)
                 for prop in dict.fromkeys(("object-name", "object-identifier", *primary[1:], *extra, *properties))
                 if (value := properties.get(prop)) is not None
             )
@@ -308,7 +332,7 @@ class ObjectReader:
                 properties["object-list"] = f"{count} objects"
 
     @staticmethod
-    def format_property(prop, value, units=None, *, states=()):
+    def format_property(prop, value, units=None, *, states=(), state_text=()):
         labels = {"object-name": "Object name", "object-identifier": "Object identifier",
                   "description": "Description", "present-value": "Present value",
                   "max-manager": "Max Manager"}
@@ -317,13 +341,16 @@ class ObjectReader:
         data_type = "real" if isinstance(value, Real) and not isinstance(value, Double) else ""
         if isinstance(value, (Real, Double)):
             value = float(value)
+        state_value = prop in {"present-value", "relinquish-default"}
+        if state_value and state_text and isinstance(value, int) and not isinstance(value, bool):
+            value = int(value)
         if prop in {"protocol-services-supported", "protocol-object-types-supported"}:
             value = str(value).replace(";", "; ")
         return Property(
             labels.get(prop, prop.replace("-", " ").capitalize()),
             value if type(value) in (str, int, float, bool) else str(value),
-            unit_label if prop in {"present-value", "relinquish-default"} else "",
-            prop, data_type, states,
+            unit_label if state_value else "",
+            prop, data_type, states if state_value else (), state_text if state_value else (),
         )
 
     async def read_setting(self, client, target):

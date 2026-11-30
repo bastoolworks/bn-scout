@@ -1239,6 +1239,10 @@ def test_template_picker_uses_tree_labels_and_read_only_values():
                      Property("Present value", 21.5, "°C", "present-value", "real"))
     binary = Point(ObjectIdentifier("binary-value", 3), "Heating enabled", "", present_value=
                    Property("Present value", 1, identifier="present-value", states=("Off", "On")))
+    multi_state = Point(ObjectIdentifier("multi-state-value", 1), "Fan mode", "", present_value=
+                        Property("Present value", 3, identifier="present-value", state_text=("Off", "", "Auto")))
+    unlabelled = Point(ObjectIdentifier("multi-state-value", 2), "Occupancy", "", present_value=
+                       Property("Present value", 2, identifier="present-value", state_text=("Occupied", "")))
     inputs = (
         Point(ObjectIdentifier("analog-input", 1), "Sensor", ""),
         Point(ObjectIdentifier("binary-input", 1), "Status", ""),
@@ -1260,11 +1264,16 @@ def test_template_picker_uses_tree_labels_and_read_only_values():
 
     try:
         QTimer.singleShot(0, inspect_picker)
-        selected = window.change_tools.choose_points((*inputs, writable, binary, denied),
+        selected = window.change_tools.choose_points((*inputs, writable, binary, multi_state, unlabelled, denied),
                                                      denied={(denied.identifier, "present-value")})
-        assert selected == (writable, binary)
-        assert observed == {"rows": [["AV2 · Setpoint", "21.5 °C"], ["BV3 · Heating enabled", "On"]],
-                            "editable": False, "padded": True, "checkbox": None}
+        assert selected == (writable, binary, multi_state, unlabelled)
+        assert observed == {
+            "rows": [
+                ["AV2 · Setpoint", "21.5 °C"], ["BV3 · Heating enabled", "On"],
+                ["MSV1 · Fan mode", "Auto"], ["MSV2 · Occupancy", "2"],
+            ],
+            "editable": False, "padded": True, "checkbox": None,
+        }
     finally:
         window.close()
         app.processEvents()
