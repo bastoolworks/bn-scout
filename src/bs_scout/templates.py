@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from bs_scout.changes import Change, MissingProperty, Rejected, Setting, Target
+from bs_scout.changes import Change, Rejected, Setting, Target
 from bs_scout.explorer import ObjectIdentifier, Point
 
 
@@ -71,14 +71,16 @@ class Template:
                 raise ValueError("Invalid or duplicate template setting.")
             if isinstance(setting.value, float) and not math.isfinite(setting.value):
                 raise ValueError("Template numbers must be finite.")
-            if setting.kind not in {"character_string", "boolean"}:
+            if type(setting.value) is int:
+                setting.validate_integer(setting.value)
+            elif type(setting.value) is float:
                 setting.parse(str(setting.value))
             if property_id == "description" and setting.kind != "character_string":
                 raise ValueError("Descriptions must be text.")
             seen.add(key)
-            entries.append(Entry(identifier, point_name, property_id, setting))
-        if not entries:
-            raise ValueError("A template requires at least one setting.")
+            # Version 1 libraries and project files may contain old description entries.
+            if property_id != "description":
+                entries.append(Entry(identifier, point_name, property_id, setting))
         return cls(name.strip(), profile, tuple(entries))
 
 
@@ -106,13 +108,17 @@ def library(path: Path):
 
 def put_template(path, template, *, original=None, replace=False):
     template = Template.load(template.data())
+    if not template.entries and original is None:
+        raise ValueError("A template requires at least one point value.")
     database = library(path)
     try:
         with database:
+            if original is not None:
+                removed = database.execute("DELETE FROM templates WHERE name = ?", (original,))
+                if removed.rowcount != 1:
+                    raise ValueError("The original template is no longer in the library.")
             if replace:
                 database.execute("DELETE FROM templates WHERE name = ?", (template.name,))
-            if original:
-                database.execute("DELETE FROM templates WHERE name = ?", (original,))
             database.execute("INSERT INTO templates VALUES (?, ?)",
                              (template.name, json.dumps(template.data(), allow_nan=False)))
     finally:
@@ -129,53 +135,63 @@ def list_templates(path):
 
 
 async def read_profile(adapter, client, device):
-    properties = {}
-    for key in ("vendor-identifier", "model-name", "firmware-revision"):
-        properties[key] = await adapter._read(client, device, f"device,{device.instance}", key)
-    vendor = properties["vendor-identifier"]
-    model = properties["model-name"]
-    firmware = properties["firmware-revision"]
+    keys = ("vendor-identifier", "model-name", "firmware-revision")
+    identifier = f"device,{device.instance}"
+    properties = await adapter._multiple(client, device, identifier, keys) or {}
+    for key in keys:
+        if key not in properties:
+            properties[key] = await adapter._read(client, device, identifier, key)
+    vendor, model, firmware = (properties[key] for key in keys)
     if vendor is None or not model or not firmware:
         raise ValueError(f"{device.name} did not provide an equipment profile.")
     return Profile(int(vendor), str(model), str(firmware))
 
 
-async def make_template(adapter, device, points, name, publish, *, include_setpoints=False, denied=()):
+async def make_template(adapter, device, points, name, publish, *, denied=()):
     entries, skipped = [], []
+    total = len(points)
+    publish((0, total))
     async with adapter.client() as client:
         profile = await read_profile(adapter, client, device)
-        for point in points:
-            label = await adapter._read(client, device, str(point.identifier), "object-name")
-            if not label:
-                skipped.append(f"{point.identifier} · name unavailable")
+        bulk_available = True
+        for completed, point in enumerate(points, 1):
+            prop = template_value_property(point)
+            if prop is None or (point.identifier, prop) in denied:
+                skipped.append(f"{point.label} · Value is outside the transferable settings or is read-only.")
+                publish((completed, total))
                 continue
-            properties = ("description", "relinquish-default")
-            value_property = template_value_property(point)
-            if include_setpoints and value_property == "present-value":
-                properties += ("present-value",)
-            for prop in properties:
-                if (point.identifier, prop) in denied:
-                    continue
-                if not transferable(point.identifier.object_type, prop):
-                    skipped.append(f"{label} · {prop} is outside the transferable settings")
-                    continue
-                try:
-                    target = Target(device, point, prop)
-                    if prop == "present-value":
-                        await adapter.require_write_mode(client, target)
-                    setting = await adapter.read_setting(client, target)
-                    entries.append(Entry(point.identifier, str(label), prop, setting))
-                except MissingProperty as error:
-                    if prop != "relinquish-default" or value_property == prop:
-                        skipped.append(f"{label} · {prop}: {error}")
-                except (ValueError, TimeoutError, Rejected) as error:
-                    skipped.append(f"{label} · {prop}: {error}")
-            publish(str(label))
+            target = Target(device, point, prop)
+            try:
+                fields = await adapter.read_template_fields(client, target) if bulk_available else None
+                bulk_available = bool(fields)
+                fields = fields or {}
+                label = fields.get("object-name") or await adapter._read(
+                    client, device, str(point.identifier), "object-name"
+                )
+                if not label:
+                    raise ValueError("Object name unavailable.")
+                # A readable default identifies a commandable point even when the inventory is stale.
+                if fields.get("relinquish-default") is not None:
+                    target = Target(device, point, "relinquish-default")
+                    if (point.identifier, target.property_id) in denied:
+                        raise ValueError("Relinquish default is read-only.")
+                if target.property_id == "present-value":
+                    await adapter.require_write_mode(client, target)
+                setting = await adapter.read_setting(client, target, fields=fields)
+                if setting.value is None:
+                    raise ValueError("No transferable value returned.")
+                entries.append(Entry(point.identifier, str(label), target.property_id, setting))
+            except (OSError, ValueError, TimeoutError, Rejected) as error:
+                skipped.append(f"{point.label} · {target.property_id}: {error}")
+            publish((completed, total))
     return Template(name, profile, tuple(entries)), tuple(skipped)
 
 
 async def compare_template(adapter, template, devices, publish):
     changes, blocked = [], []
+    entries = tuple(entry for entry in template.entries if entry.property_id != "description")
+    if not entries:
+        return (), ("This template contains no captured point values.",)
     async with adapter.client() as client:
         for device in devices:
             try:
@@ -185,7 +201,7 @@ async def compare_template(adapter, template, devices, publish):
             except (ValueError, TimeoutError, Rejected) as error:
                 blocked.append(f"{device.name} · {error}")
                 continue
-            for entry in template.entries:
+            for entry in entries:
                 target = Target(device, Point(entry.identifier, entry.point_name, ""), entry.property_id)
                 identifier = str(entry.identifier)
                 try:

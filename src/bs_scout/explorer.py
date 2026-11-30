@@ -38,6 +38,14 @@ def binary_state_labels(inactive, active):
                  for label, default in zip((inactive, active), DEFAULT_BINARY_STATES))
 
 
+def state_label(number, labels, first):
+    if type(number) is int and 0 <= number - first < len(labels):
+        label = labels[number - first]
+        if label.strip():
+            return label
+    return str(number)
+
+
 @dataclass(frozen=True)
 class ObjectIdentifier:
     object_type: str
@@ -101,6 +109,7 @@ class Property:
     identifier: str = ""
     data_type: str = ""
     states: tuple[str, ...] = ()
+    state_text: tuple[str, ...] = ()
 
     @property
     def binary_state(self) -> int | None:
@@ -111,9 +120,28 @@ class Property:
         return UNIT_SYMBOLS.get(self.units, self.units)
 
     @property
+    def state_labels(self) -> tuple[str, ...]:
+        return self.states or self.state_text
+
+    @property
+    def state_kind(self) -> str:
+        return "enumerated" if self.states else "unsigned"
+
+    @property
+    def state_number(self) -> int | None:
+        if self.states:
+            return self.binary_state
+        if self.state_text:
+            if type(self.value) is int:
+                return self.value
+            if isinstance(self.value, str) and len(self.value) <= 10 and self.value.isdecimal():
+                return int(self.value)
+        return None
+
+    @property
     def display_value(self) -> str:
-        if self.states and (state := self.binary_state) is not None:
-            return self.states[state]
+        if self.state_labels and (number := self.state_number) is not None:
+            return state_label(number, self.state_labels, 0 if self.states else 1)
         if self.identifier == "units":
             units = str(self.value)
             return UNIT_SYMBOLS.get(units, units)

@@ -2,6 +2,8 @@ import asyncio
 import time
 from threading import Event
 
+import pytest
+
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -340,6 +342,48 @@ def test_discovery_progress_stays_under_toolbar_when_selection_changes():
         assert window.tree.topLevelItemCount() == 1
     finally:
         window.dirty = False
+        window.close()
+        app.processEvents()
+
+
+def test_template_capture_shows_progress_and_can_cancel():
+    from types import SimpleNamespace
+
+    app = QApplication.instance() or QApplication([])
+    window = ExplorerWindow()
+    window.show()
+    finish = Event()
+    outcomes = []
+
+    async def capture(publish):
+        publish((1, 3))
+        while not finish.is_set():
+            await asyncio.sleep(0.01)
+        return SimpleNamespace(entries=(object(), object())), ("A point was skipped.",)
+
+    try:
+        app.processEvents()
+        height = window.scan_panel.height()
+        window.start_operation("template-capture", capture, "Capturing template…", timeout=5,
+                               completed=outcomes.append)
+        wait_for(lambda: window.scan_progress.maximum() == 3)
+        assert window.scan_progress.isVisible() and window.scan_progress.value() == 1
+        assert "1 of 3 points checked" in window.scan_status.text()
+        assert window.scan_cancel_button.isVisible()
+        assert window.scan_panel.height() == height
+        window.scan_cancel_button.click()
+        wait_for(lambda: window.job is None)
+        assert outcomes == []
+        assert not window.scan_progress.isVisible()
+
+        window.start_operation("template-capture", capture, "Capturing template…", timeout=5,
+                               completed=outcomes.append)
+        finish.set()
+        wait_for(lambda: bool(outcomes))
+        assert window.scan_status.text() == "Captured 2 of 3 point values."
+        assert not window.scan_progress.isVisible()
+        assert window.scan_panel.height() == height
+    finally:
         window.close()
         app.processEvents()
 
@@ -839,6 +883,8 @@ def test_inline_multiwrite_shows_actual_values_and_lists_failed_targets(tmp_path
 
         def __init__(self):
             self.writes = []
+            self.check_second = Event()
+            self.write_second = Event()
 
         @asynccontextmanager
         async def client(self):
@@ -858,12 +904,17 @@ def test_inline_multiwrite_shows_actual_values_and_lists_failed_targets(tmp_path
 
         async def read_setting(self, _client, target):
             number = target.point.identifier.instance
+            if number == 2:
+                while not self.check_second.is_set():
+                    await asyncio.sleep(0.01)
             return Setting(self.values[number], "real", self.units[number])
 
         async def write_setting(self, _client, target, setting):
             number = target.point.identifier.instance
             self.writes.append((number, setting.value))
             if number == 2:
+                while not self.write_second.is_set():
+                    await asyncio.sleep(0.01)
                 raise Rejected("write-access-denied")
             self.values[number] = setting.value
 
@@ -901,7 +952,17 @@ def test_inline_multiwrite_shows_actual_values_and_lists_failed_targets(tmp_path
         editor = next(widget for widget in window.details.findChildren(QLineEdit) if widget.isVisible())
         editor.setText("30")
         QTest.keyClick(editor, Qt.Key.Key_Return)
+        wait_for(lambda: "1 of 2 checked" in window.scan_status.text())
+        assert window.scan_progress.isVisible() and window.scan_progress.value() == 1
+        assert window.scan_progress.maximum() == 4
+        assert not window.scan_cancel_button.isVisible()
+        controller.check_second.set()
+        wait_for(lambda: "1 of 2 processed" in window.scan_status.text())
+        assert window.scan_progress.value() == 3
+        controller.write_second.set()
         wait_for(lambda: window.job is None and dialogs[-1][0] == "Writes not verified")
+        assert not window.scan_progress.isVisible()
+        assert not window.scan_status.text()
         assert controller.writes == [(1, 30.0), (2, 30.0)]
         assert dialogs[-1][2] == [("Fixture (101)", "AV2 · Point 2", "present-value", "write-access-denied")]
         assert controller.values[1] == 30.0 and controller.values[2] == 25.0
@@ -911,12 +972,23 @@ def test_inline_multiwrite_shows_actual_values_and_lists_failed_targets(tmp_path
         wait_for(lambda: window.job is None and window.multi_ready)
         assert [window.details.item(i, 0).text() for i in range(window.details.rowCount())] == ["Description"]
     finally:
+        controller.check_second.set()
+        controller.write_second.set()
         window.dirty = False
         window.close()
         app.processEvents()
 
 
-def test_two_devices_share_matching_points_and_can_multiwrite_binary_values(tmp_path):
+@pytest.mark.parametrize(
+    "object_type, kind, labels, initial, selected, expected_label, expected_writes",
+    [
+        ("binary-value", "enumerated", ("Closed", "Open"), (0, 1), 1, "Open", [(1, 1)]),
+        ("multi-state-value", "unsigned", ("2", "Manual", "Manual"), (1, 3), 2, "Manual", [(1, 2), (2, 2)]),
+    ],
+)
+def test_two_devices_share_matching_points_and_can_multiwrite_states(
+    tmp_path, object_type, kind, labels, initial, selected, expected_label, expected_writes
+):
     from contextlib import asynccontextmanager
 
     from PySide6.QtCore import QSettings, Qt
@@ -926,8 +998,7 @@ def test_two_devices_share_matching_points_and_can_multiwrite_binary_values(tmp_
     from bs_scout.explorer import Device, ObjectIdentifier, Point
 
     class Controller:
-        values = {1: 0, 2: 1}
-        states = ("Closed", "Open")
+        values = {1: initial[0], 2: initial[1]}
         writes = []
 
         @asynccontextmanager
@@ -935,7 +1006,7 @@ def test_two_devices_share_matching_points_and_can_multiwrite_binary_values(tmp_
             yield self
 
         async def read_setting(self, _client, target):
-            return Setting(self.values[target.device.instance], "enumerated", states=self.states)
+            return Setting(self.values[target.device.instance], kind, states=labels)
 
         async def write_setting(self, _client, target, setting):
             self.writes.append((target.device.instance, setting.value))
@@ -951,23 +1022,34 @@ def test_two_devices_share_matching_points_and_can_multiwrite_binary_values(tmp_
         roots = []
         for device_id, state in controller.values.items():
             root = window.add_device(Device(device_id, f"Fixture {device_id}", (), f"192.0.2.{device_id}"))
-            value = Property("Present value", state, identifier="present-value", states=controller.states)
-            window.add_point(root, Point(ObjectIdentifier("binary-value", 1), "Damper", "", present_value=value))
-            window.add_point(root, Point(ObjectIdentifier("binary-value", 2), f"Different name {device_id}", "",
-                                         present_value=value))
+            state_metadata = {"states": labels} if kind == "enumerated" else {"state_text": labels}
+            value = Property("Present value", state, identifier="present-value", **state_metadata)
+            window.add_point(root, Point(ObjectIdentifier(object_type, 1), "Damper", "", present_value=value))
+            if kind == "unsigned":
+                mismatched = Property("Present value", state, identifier="present-value",
+                                      state_text=("Off", f"Controller {device_id}", "Auto"))
+                window.add_point(root, Point(ObjectIdentifier(object_type, 2), "Unmatched state labels", "",
+                                             present_value=mismatched))
+            else:
+                window.add_point(root, Point(ObjectIdentifier(object_type, 2), f"Different name {device_id}", "",
+                                             present_value=value))
             roots.append(root)
         window.tree.setCurrentItem(roots[0])
         roots[1].setSelected(True)
         assert window.multi_ready and window.details.rowCount() == 1
-        assert window.details.item(0, 0).text() == "BV1 · Damper"
+        assert window.details.item(0, 0).text() == f"{ObjectIdentifier(object_type, 1).short} · Damper"
         assert window.details.item(0, 1).text() == "..."
         window.details.editItem(window.details.item(0, 1))
         combo = next(widget for widget in window.details.findChildren(QComboBox) if widget.isVisible())
         assert combo.currentIndex() == -1
-        combo.setCurrentIndex(1)
+        if kind == "unsigned":
+            assert [combo.itemText(i) for i in range(combo.count())] == [
+                "2 · State 1", "Manual · State 2", "Manual · State 3",
+            ]
+        combo.setCurrentIndex(combo.findData(selected))
         QTest.keyClick(combo, Qt.Key.Key_Return)
-        wait_for(lambda: window.job is None and window.details.item(0, 1).text() == "Open")
-        assert controller.writes == [(1, 1)]
+        wait_for(lambda: window.job is None and window.details.item(0, 1).text() == expected_label)
+        assert controller.writes == expected_writes
         assert window.details.cellWidget(0, 2) is None
     finally:
         window.dirty = False
@@ -1180,6 +1262,13 @@ def test_priority_popup_prefills_analog_value_and_validates_unnamed_multistate_v
         assert not popup.write_button.isEnabled()
         popup.text.setText("3")
         assert popup.proposed_value() == replace(current, value=3)
+        labelled = Setting(2, "unsigned", states=("Cooling", "Fan", "Off"))
+        slots = (None,) * 15 + (2,)
+        popup.show_snapshots(((multi, labelled, slots, ""),))
+        assert popup.states.currentText() == "Fan"
+        assert popup.slots.item(15, 1).text() == "Fan"
+        popup.states.setCurrentIndex(popup.states.findData(3))
+        assert popup.proposed_value() == replace(labelled, value=3)
     finally:
         popup.close()
         app.processEvents()
@@ -1239,6 +1328,10 @@ def test_template_picker_uses_tree_labels_and_read_only_values():
                      Property("Present value", 21.5, "°C", "present-value", "real"))
     binary = Point(ObjectIdentifier("binary-value", 3), "Heating enabled", "", present_value=
                    Property("Present value", 1, identifier="present-value", states=("Off", "On")))
+    multi_state = Point(ObjectIdentifier("multi-state-value", 1), "Fan mode", "", present_value=
+                        Property("Present value", 3, identifier="present-value", state_text=("Off", "", "Auto")))
+    unlabelled = Point(ObjectIdentifier("multi-state-value", 2), "Occupancy", "", present_value=
+                       Property("Present value", 2, identifier="present-value", state_text=("Occupied", "")))
     inputs = (
         Point(ObjectIdentifier("analog-input", 1), "Sensor", ""),
         Point(ObjectIdentifier("binary-input", 1), "Status", ""),
@@ -1260,11 +1353,16 @@ def test_template_picker_uses_tree_labels_and_read_only_values():
 
     try:
         QTimer.singleShot(0, inspect_picker)
-        selected = window.change_tools.choose_points((*inputs, writable, binary, denied),
+        selected = window.change_tools.choose_points((*inputs, writable, binary, multi_state, unlabelled, denied),
                                                      denied={(denied.identifier, "present-value")})
-        assert selected == (writable, binary)
-        assert observed == {"rows": [["AV2 · Setpoint", "21.5 °C"], ["BV3 · Heating enabled", "On"]],
-                            "editable": False, "padded": True, "checkbox": None}
+        assert selected == (writable, binary, multi_state, unlabelled)
+        assert observed == {
+            "rows": [
+                ["AV2 · Setpoint", "21.5 °C"], ["BV3 · Heating enabled", "On"],
+                ["MSV1 · Fan mode", "Auto"], ["MSV2 · Occupancy", "2"],
+            ],
+            "editable": False, "padded": True, "checkbox": None,
+        }
     finally:
         window.close()
         app.processEvents()

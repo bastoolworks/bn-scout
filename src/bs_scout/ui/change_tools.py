@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
+    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
     QLabel, QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
@@ -18,6 +18,12 @@ from bs_scout.templates import (
     Template, compare_template, list_templates, make_template, put_template, read_profile, template_value_property,
 )
 from bs_scout.ui.device_tree import TREE_ITEM_PADDING
+from bs_scout.ui.property_editor import state_choices
+
+
+def property_label(target):
+    label = target.property_id.replace("-", " ").capitalize()
+    return f"{label} · Priority {target.priority}" if target.priority is not None else label
 
 
 class ChangeTools:
@@ -97,8 +103,8 @@ class ChangeTools:
     def ask_edit(self, rows, relinquish):
         window = self.window
         available = [(target, setting) for target, setting, _ in rows if setting is not None]
-        details = [(target.device.name, str(target.point.identifier),
-                    str(setting.value) if setting else "", error or "Read")
+        details = [(target.device.name, target.point.label,
+                    setting.display_value if setting else "—", error or "Read")
                    for target, setting, error in rows]
         if not available:
             self.table("Individual values", ("Device", "Point", "Actual value", "Status"), details)
@@ -110,17 +116,18 @@ class ChangeTools:
             return
         mixed = any(setting.value != reference.value for _, setting in available)
         if not self.table("Current settings", ("Device", "Point", "Actual value", "Status"), details,
-                          note=f"Common value: {'…' if mixed else reference.value}", accept="Edit value"):
+                          note=f"Common value: {'…' if mixed else reference.display_value}", accept="Edit value"):
             return
         if relinquish:
             value = None
+        elif reference.states:
+            value = self.choose_state(reference, mixed)
+            if value is None:
+                return
         else:
             hint = f"New value ({reference.kind})"
             if reference.units:
                 hint += f" · {reference.units}"
-            if reference.states:
-                base = 0 if reference.kind == "enumerated" else 1
-                hint += "\n" + ", ".join(f"{i}: {state}" for i, state in enumerate(reference.states, base))
             default = "" if mixed or reference.value is None else str(reference.value)
             value, ok = QInputDialog.getText(window, "Edit setting", hint, text=default)
             if not ok:
@@ -132,6 +139,26 @@ class ChangeTools:
                 return
         self.confirm_changes(tuple(Change(target, old, replace(old, value=value)) for target, old in available),
                              tuple(f"{target.label} · {error}" for target, setting, error in rows if setting is None))
+
+    def choose_state(self, reference, mixed):
+        dialog = QDialog(self.window)
+        dialog.setWindowTitle("Edit setting")
+        layout = QVBoxLayout(dialog)
+        picker = QComboBox()
+        picker.setAccessibleName("New state")
+        picker.setPlaceholderText("Choose a state")
+        for number, label in state_choices(reference.states, 0 if reference.kind == "enumerated" else 1):
+            picker.addItem(label, number)
+        picker.setCurrentIndex(-1 if mixed else picker.findData(reference.value))
+        layout.addWidget(picker)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok.setEnabled(picker.currentIndex() >= 0)
+        picker.currentIndexChanged.connect(lambda index: ok.setEnabled(index >= 0))
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        return picker.currentData() if dialog.exec() else None
 
     def confirm_changes(self, changes, blocked=(), template=None):
         window = self.window
@@ -147,32 +174,52 @@ class ChangeTools:
             return
         targets = tuple(dict.fromkeys((c.target.device.instance, c.target.device.address, c.target.device.name)
                                      for c in changes))
-        point_keys = tuple(dict.fromkeys((c.target.point.identifier, c.target.property_id, c.new.value)
-                                        for c in changed))
-        values = {(c.target.point.identifier, c.target.property_id, c.new.value,
-                   c.target.device.instance, c.target.device.address): c for c in changes}
+        def point_key(change):
+            target = change.target
+            return target.point.identifier, target.point.name, target.property_id, target.priority, change.new
+
+        references = {point_key(change): change for change in changed}
+        values = {(point_key(change), change.target.device.instance, change.target.device.address): change.old
+                  for change in changes}
         table_rows = []
-        for identifier, prop, new in point_keys:
-            row = [f"{identifier} · {prop}", str(new) if new is not None else "Relinquish"]
+        for key, reference in references.items():
+            new = reference.new
+            row = [reference.target.point.label, property_label(reference.target),
+                   new.display_value if new.value is not None else "Relinquish"]
             for instance, address, _ in targets:
-                change = values.get((identifier, prop, new, instance, address))
-                row.append(str(change.old.value) if change else "—")
+                previous = values.get((key, instance, address))
+                row.append(previous.display_value if previous is not None else "—")
             table_rows.append(row)
-        if not self.table("Preview changes", ("Point / property", "New value",
-                          *(f"Old · {name} ({instance})" for instance, _, name in targets)),
-                          table_rows, note=note, accept="Write changes", fixed_columns=2):
+        if not self.table("Preview changes", ("Point", "Property", "New value",
+                          *(f"{name} ({instance})" for instance, _, name in targets)),
+                          table_rows, note=note, accept="Write changes", fixed_columns=3, center_values=True):
             return
         if template:
             window.project_templates[template.name] = template
             window.dirty = True
 
         def results(rows):
-            self.table("Write results", ("Target", "Result", "Actual value", "Details"),
-                       [(row.change.target.label, row.state,
-                         str(row.actual.value) if row.actual else "", row.detail) for row in rows])
+            headers = ("Point", "Property", "Device", "Result", "Actual value")
+            details = any(row.detail for row in rows)
+            if details:
+                headers += ("Details",)
+            cells = []
+            for row in rows:
+                target = row.change.target
+                cell = (target.point.label, property_label(target),
+                        f"{target.device.name} ({target.device.instance})", row.state,
+                        row.actual.display_value if row.actual is not None else "—")
+                cells.append(cell + (row.detail,) if details else cell)
+            self.table("Write results", headers, cells, center_values=True,
+                       dismiss=QDialogButtonBox.StandardButton.Ok)
 
-        def row_progress(row):
-            window.status.setText(f"{row.change.target.label} · {row.state}")
+        completed = 0
+
+        def row_progress(_row):
+            nonlocal completed
+            completed += 1
+            window.scan_progress.set_work(completed, len(changed))
+            window.scan_status.setText(f"Writing and verifying… {completed} of {len(changed)} processed.")
 
         async def validate(client, target):
             if await read_profile(adapter, client, target.device) != template.profile:
@@ -185,6 +232,7 @@ class ChangeTools:
         window.start_operation("custom", apply,
                                "Writing and verifying changes…", timeout=max(90, len(changed) * 18),
                                completed=results, progress=row_progress, writing=True)
+        window.scan_progress.set_work(0, len(changed))
 
     def capture(self):
         window = self.window
@@ -218,9 +266,9 @@ class ChangeTools:
                             note="\n".join(skipped), accept="Save template"):
                 self.store_template(template)
 
-        capture = partial(make_template, window.live, device, selected, name.strip(),
-                          include_setpoints=True, denied=denied)
-        window.start_operation("custom", capture, "Capturing settings…", timeout=180, completed=save)
+        capture = partial(make_template, window.live, device, selected, name.strip(), denied=denied)
+        window.start_operation("template-capture", capture, "Capturing template…",
+                               timeout=max(180, len(selected) * 15), completed=save)
 
     def choose_points(self, points, *, denied=()):
         candidates = tuple(point for point in points if (prop := template_value_property(point)) is not None
@@ -268,9 +316,8 @@ class ChangeTools:
     def show_library(self):
         window = self.window
         try:
-            items = {item.name: item for item in list_templates(self.library)}
-            for name, item in window.project_templates.items():
-                items.setdefault(name, item)
+            library_items = {item.name: item for item in list_templates(self.library)}
+            items = window.project_templates | library_items
         except (sqlite3.Error, ValueError, OSError, KeyError, TypeError) as error:
             self.warn(str(error))
             return
@@ -290,7 +337,7 @@ class ChangeTools:
                 action["name"] = name
                 dialog.accept()
 
-        for mode in ("View / edit", "Import", "Export", "Preview on selection"):
+        for mode in ("Rename", "Import", "Export", "Apply to selection"):
             button = QPushButton(mode)
             button.clicked.connect(lambda _, name=mode: choose(name))
             toolbar.addWidget(button)
@@ -300,8 +347,8 @@ class ChangeTools:
             self.import_template()
             return
         template = items[listing.currentItem().text()]
-        if action["name"] == "View / edit":
-            self.edit_template(template)
+        if action["name"] == "Rename":
+            self.rename_template(template, items, in_library=template.name in library_items)
         elif action["name"] == "Export":
             name, _ = QFileDialog.getSaveFileName(window, "Export template", "", "JSON (*.json)")
             if name:
@@ -322,30 +369,30 @@ class ChangeTools:
             window.start_operation("custom", partial(compare_template, window.live, template, devices),
                                    "Comparing template to live settings…", timeout=180, completed=preview)
 
-    def edit_template(self, template):
-        names = [f"{entry.point_name} · {entry.property_id}" for entry in template.entries]
-        modes = ["Rename template", *names]
-        choice, ok = QInputDialog.getItem(self.window, f"{template.name} · {template.profile.model}",
-                                          "Select a setting to view or edit", modes, editable=False)
-        if not ok:
+    def rename_template(self, template, items, *, in_library):
+        window = self.window
+        original = template.name
+        name, ok = QInputDialog.getText(window, "Rename template", "Name", text=original)
+        name = name.strip()
+        if not ok or name == original:
             return
-        if choice == modes[0]:
-            name, ok = QInputDialog.getText(self.window, "Rename template", "Name", text=template.name)
-            if ok:
-                self.store_template(replace(template, name=name), original=template.name)
+        if not name:
+            self.warn("Enter a template name.")
             return
-        index = names.index(choice)
-        entry = template.entries[index]
-        text, ok = QInputDialog.getText(self.window, "Template setting", choice,
-                                        text=str(entry.setting.value))
-        if ok:
+        if name in items:
+            self.warn("A template with that name already exists.")
+            return
+        renamed = replace(template, name=name)
+        if in_library:
             try:
-                edited = replace(entry, setting=replace(entry.setting, value=entry.setting.parse(text)))
-                entries = list(template.entries)
-                entries[index] = edited
-                self.store_template(replace(template, entries=tuple(entries)), original=template.name)
-            except ValueError as error:
+                put_template(self.library, renamed, original=original)
+            except (sqlite3.Error, OSError, ValueError) as error:
                 self.warn(str(error))
+                return
+        if window.project_templates.get(original) == template:
+            del window.project_templates[original]
+            window.project_templates[name] = renamed
+            window.dirty = True
 
     def import_template(self):
         name, _ = QFileDialog.getOpenFileName(self.window, "Import template", "", "JSON (*.json)")
@@ -356,9 +403,9 @@ class ChangeTools:
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             self.warn(str(error))
 
-    def store_template(self, template, *, original=None):
+    def store_template(self, template):
         try:
-            put_template(self.library, template, original=original)
+            put_template(self.library, template)
         except sqlite3.IntegrityError:
             action, ok = QInputDialog.getItem(self.window, "Template name already exists",
                                               "Choose how to save", ["Use another name", "Replace existing"],
@@ -368,10 +415,10 @@ class ChangeTools:
             if action == "Use another name":
                 name, ok = QInputDialog.getText(self.window, "New template name", "Name")
                 if ok:
-                    self.store_template(replace(template, name=name), original=original)
+                    self.store_template(replace(template, name=name))
             else:
                 try:
-                    put_template(self.library, template, original=original, replace=True)
+                    put_template(self.library, template, replace=True)
                 except (sqlite3.Error, OSError, ValueError) as error:
                     self.warn(str(error))
         except (sqlite3.Error, OSError, ValueError) as error:
@@ -380,7 +427,8 @@ class ChangeTools:
     def warn(self, text):
         QMessageBox.information(self.window, "BS-Scout", text)
 
-    def table(self, title, columns, rows, *, note="", accept=None, fixed_columns=0):
+    def table(self, title, columns, rows, *, note="", accept=None, fixed_columns=0, center_values=False,
+              dismiss=QDialogButtonBox.StandardButton.Close):
         dialog = QDialog(self.window)
         dialog.setWindowTitle(title)
         dialog.resize(900, 410)
@@ -403,15 +451,18 @@ class ChangeTools:
             table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
             for i, row in enumerate(rows):
                 for j, cell in enumerate(row[start:end]):
-                    table.setItem(i, j, QTableWidgetItem(str(cell)))
+                    item = QTableWidgetItem(str(cell))
+                    if center_values and start + j > 0:
+                        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    table.setItem(i, j, item)
             table.resizeColumnsToContents()
             return table
 
         if fixed_columns:
             left = grid(0, fixed_columns)
             right = grid(fixed_columns, len(columns))
-            left.setMinimumWidth(260)
-            left.setMaximumWidth(440)
+            pinned_width = left.horizontalHeader().length() + 2 * left.frameWidth()
+            left.setFixedWidth(max(260, min(500, pinned_width)))
             left.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             left.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
             right.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
@@ -423,10 +474,10 @@ class ChangeTools:
             layout.addLayout(compare)
         else:
             layout.addWidget(grid(0, len(columns)))
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons = QDialogButtonBox(dismiss)
         buttons.rejected.connect(dialog.reject)
+        buttons.accepted.connect(dialog.accept)
         if accept is not None:
-            button = buttons.addButton(accept, QDialogButtonBox.ButtonRole.AcceptRole)
-            button.clicked.connect(dialog.accept)
+            buttons.addButton(accept, QDialogButtonBox.ButtonRole.AcceptRole)
         layout.addWidget(buttons)
         return dialog.exec() == QDialog.DialogCode.Accepted

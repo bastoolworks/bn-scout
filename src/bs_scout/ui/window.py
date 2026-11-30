@@ -33,6 +33,7 @@ from bs_scout.ui.scan_progress import ScanProgress
 
 DEVICE_OBJECT_ROLE = Qt.ItemDataRole.UserRole + 1
 SCAN_OPERATIONS = {"discover", "refresh", "points"}
+PROGRESS_OPERATIONS = SCAN_OPERATIONS | {"template-capture", "custom", "inline-write", "multi-write"}
 SELECTION_READS = {"read", "device-read", "multi-read"}
 DIRECT_VALUE_TYPES = {
     "analog-value", "binary-value", "multi-state-value", "integer-value", "positive-integer-value",
@@ -470,7 +471,7 @@ class ExplorerWindow(QMainWindow):
                 self.job.start()
 
     def set_operation_status(self, kind, message):
-        if kind in SCAN_OPERATIONS:
+        if kind in PROGRESS_OPERATIONS:
             self.scan_status.setText(message)
             self.scan_status.setProperty("failed", False)
             if message:
@@ -896,7 +897,7 @@ class ExplorerWindow(QMainWindow):
                 item = QTableWidgetItem(str(text))
                 if column == 1 and edit is not None:
                     item.setData(Qt.ItemDataRole.UserRole, edit)
-                    if edit[1].states:
+                    if edit[1].state_labels:
                         item.setToolTip("Double-click, choose a state, then press Enter to write and verify.")
                     else:
                         item.setToolTip("Double-click to edit, then press Enter to write and verify.")
@@ -971,7 +972,7 @@ class ExplorerWindow(QMainWindow):
         )
         writable = supported or self.has_priority(target)
         return (self.live is not None and writable
-                and (not prop.states or prop.binary_state is not None)
+                and (not prop.state_labels or prop.state_number is not None)
                 and self.property_key(target) not in self.read_only_properties)
 
     @Slot(QTableWidgetItem)
@@ -980,18 +981,19 @@ class ExplorerWindow(QMainWindow):
         if edit is None or self.live is None:
             return
         target, prop = edit
-        requested = item.data(Qt.ItemDataRole.EditRole) if prop.states else item.text()
-        observed = prop.binary_state if prop.states else prop.display_value
-        if requested == observed and not prop.states:
+        requested = item.data(Qt.ItemDataRole.EditRole) if prop.state_labels else item.text()
+        observed = prop.state_number if prop.state_labels else prop.display_value
+        if requested == observed and not prop.state_labels:
             return
         # Keep showing the observed value until the device confirms the change.
         with QSignalBlocker(self.details):
             item.setText(prop.display_value)
         if requested == observed:
             return
+        if prop.state_labels and type(requested) is not int:
+            return
         if isinstance(target, tuple):
-            if not prop.states or requested in (0, 1):
-                self.start_multi_write(target, requested)
+            self.start_multi_write(target, requested)
             return
         if self.job is not None:
             self.status.setText("Value hasn’t been recorded. Wait for the current operation to finish.")
@@ -1009,8 +1011,9 @@ class ExplorerWindow(QMainWindow):
         if target.property_id in {"object-identifier", "max-manager"} and not self.confirm_device_change(target, requested):
             return
         self.start_operation(
-            "inline-write", lambda _publish: write_value(adapter, target, requested, expected_states=prop.states),
-            "", timeout=40, writing=True,
+            "inline-write", lambda _publish: write_value(adapter, target, requested,
+                                                         expected_states=prop.state_labels, expected_kind=prop.state_kind),
+            "Writing and verifying value…", timeout=40, writing=True,
             completed=lambda outcome: self.finish_inline_write(outcome, prop)
         )
 
@@ -1085,7 +1088,8 @@ class ExplorerWindow(QMainWindow):
         actual = outcome.effective if target.priority is not None else outcome.actual
         if root is not None and actual is not None and actual.value is not None:
             confirmed = replace(prop, value=actual.value, data_type=actual.kind,
-                                states=actual.states if prop.states else ())
+                                states=actual.states if prop.states else (),
+                                state_text=actual.states if actual.kind == "unsigned" else ())
             device = self.device_for(root)
             is_self = target.point.identifier == device.object_identifier
             point = (self.device_object(root) if is_self
@@ -1124,12 +1128,32 @@ class ExplorerWindow(QMainWindow):
             entries = tuple((replace(target, priority=priority), prop) for target, prop in entries)
             write = command_priority_values
         pending = dict(entries)
+        total = len(pending)
+        if total == 0:
+            return
+        preflight_count = total if priority is None else 0
+        prepared = 0
         failures = []
         effective_notes = []
 
+        def update_progress():
+            completed = total - len(pending)
+            self.scan_progress.set_work(prepared + completed, preflight_count + total)
+            if prepared < preflight_count:
+                message = f"Checking current values… {prepared} of {total} checked."
+            else:
+                message = f"Writing and verifying… {completed} of {total} processed."
+            self.scan_status.setText(message)
+
         def progress(result):
+            nonlocal prepared
+            if isinstance(result, int):
+                prepared = result
+                update_progress()
+                return
             target, outcome, error = result
             prop = pending.pop(target)
+            update_progress()
             if outcome is not None:
                 self.cache_write_outcome(outcome, prop)
                 if outcome.state in {"Verified", "Unchanged"}:
@@ -1160,8 +1184,15 @@ class ExplorerWindow(QMainWindow):
                 self.status.clear()
                 self.status.setToolTip("")
 
-        self.start_operation("multi-write", lambda publish: write(adapter, entries, requested, publish),
-                             "", timeout=None, completed=finished, progress=progress, writing=True)
+        def run(publish):
+            if priority is None:
+                return write(adapter, entries, requested, publish, preflight=publish)
+            return write(adapter, entries, requested, publish)
+
+        message = "Checking current values…" if priority is None else "Writing and verifying…"
+        self.start_operation("multi-write", run, message, timeout=None, completed=finished,
+                             progress=progress, writing=True)
+        update_progress()
 
     def filter_tree(self):
         query = self.tree_filter.text().strip().casefold()
@@ -1241,8 +1272,10 @@ class ExplorerWindow(QMainWindow):
         scanning = not idle and self.job.kind in SCAN_OPERATIONS
         can_cancel = not idle and not writing and self.job.generation == self.generation
         self.cancel_read_action.setEnabled(can_cancel)
-        self.scan_progress.setVisible(scanning and can_cancel)
-        self.scan_cancel_button.setVisible(scanning and can_cancel)
+        show_progress = not idle and self.job.kind in PROGRESS_OPERATIONS and self.job.generation == self.generation
+        self.scan_progress.setVisible(show_progress)
+        self.scan_cancel_button.setText("Cancel scan" if scanning else "Cancel")
+        self.scan_cancel_button.setVisible(show_progress and can_cancel)
 
     def start_operation(self, kind, operation, message, *, timeout, completed=None, progress=None, writing=False):
         if self.job is not None:
@@ -1263,7 +1296,7 @@ class ExplorerWindow(QMainWindow):
         job.started_at = monotonic()
         self.timer.start()
         self.update_elapsed()
-        if kind in SCAN_OPERATIONS:
+        if kind in PROGRESS_OPERATIONS:
             self.scan_progress.reset_scan()
         self.set_operation_status(kind, message)
         self.update_actions()
@@ -1463,6 +1496,10 @@ class ExplorerWindow(QMainWindow):
                 self.scan_status.setText(f"Reading points across the network… {len(job.scan_items)} objects found.")
             else:
                 self.reconcile_points(self.devices[result[1]], result[2])
+        elif job.kind == "template-capture":
+            completed, total = result
+            self.scan_progress.set_work(completed, total)
+            self.scan_status.setText(f"Capturing template… {completed} of {total} points checked.")
         elif job.kind == "points":
             if isinstance(result, tuple):
                 self.scan_progress.set_work(*result)
@@ -1479,7 +1516,13 @@ class ExplorerWindow(QMainWindow):
         if job.generation != self.generation:
             return
         if job.completed is not None:
-            if job.kind not in {"multi-read", "multi-write", "priority-read"}:
+            if job.kind == "template-capture":
+                template, skipped = result
+                total = len(template.entries) + len(skipped)
+                self.set_operation_status(job.kind, f"Captured {len(template.entries)} of {total} point values.")
+            elif job.kind in {"inline-write", "multi-write"}:
+                self.scan_status.clear()
+            elif job.kind not in {"multi-read", "priority-read"}:
                 self.set_operation_status(job.kind, "Operation complete.")
             job.outcome = (result,)
         elif job.kind == "discover":
@@ -1531,11 +1574,14 @@ class ExplorerWindow(QMainWindow):
             if job.kind == "priority-read":
                 job.outcome = ((),)
             elif job.kind == "multi-write":
+                self.scan_status.clear()
                 job.outcome = (message,)
             elif job.kind == "inline-write":
+                self.scan_status.clear()
                 self.status.setText(f"Value hasn’t been recorded or could not be verified. {message}")
             else:
-                contexts = {"discover": "Discovery failed", "refresh": "Tree refresh failed"}
+                contexts = {"discover": "Discovery failed", "refresh": "Tree refresh failed",
+                            "template-capture": "Could not capture the template"}
                 if job.kind == "points":
                     root = self.devices.get(job.device_key)
                     if self.tree.currentItem() is root:
@@ -1547,11 +1593,11 @@ class ExplorerWindow(QMainWindow):
                 else:
                     context = contexts.get(job.kind, "Operation failed")
                 # Keep a successful scan summary beside a point error, but only one failure.
-                if self.scan_status.property("failed") and job.kind not in SCAN_OPERATIONS:
+                if self.scan_status.property("failed") and job.kind not in PROGRESS_OPERATIONS:
                     self.scan_status.clear()
                     self.scan_status.setProperty("failed", False)
                 self.set_operation_status(job.kind, f"{context}. {message}")
-                if job.kind in SCAN_OPERATIONS:
+                if job.kind in PROGRESS_OPERATIONS:
                     self.scan_status.setProperty("failed", True)
 
     @Slot()

@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass, replace
 from struct import pack, unpack
 
-from bs_scout.explorer import Device, Point, Property
+from bs_scout.explorer import Device, Point, Property, state_label
 
 
 @dataclass(frozen=True)
@@ -32,9 +32,7 @@ class Setting:
         if self.value is None:
             return "—"
         if self.states and type(self.value) is int:
-            index = self.value if self.kind == "enumerated" else self.value - 1
-            if 0 <= index < len(self.states):
-                return self.states[index]
+            return state_label(self.value, self.states, 0 if self.kind == "enumerated" else 1)
         return Property("", self.value, data_type=self.kind).display_value
 
     def parse(self, text):
@@ -57,19 +55,33 @@ class Setting:
                     raise ValueError("Value is outside the BACnet Real range.") from error
             return value
         if self.kind in {"unsigned", "signed", "enumerated"}:
-            offset = 0 if self.kind == "enumerated" else 1
-            lookup = {label.casefold(): number for number, label in enumerate(self.states, offset)}
-            key = text.strip().casefold()
-            value = lookup[key] if key in lookup else int(text)
-            lower, upper = (-2**31, 2**31 - 1) if self.kind == "signed" else (0, 2**32 - 1)
-            if self.states:
-                lower, upper = (0, len(self.states) - 1) if self.kind == "enumerated" else (1, len(self.states))
-            elif self.state_count is not None:
-                lower, upper = 1, self.state_count
-            if not lower <= value <= upper:
-                raise ValueError(f"Enter an integer from {lower} to {upper}.")
-            return value
+            try:
+                value = int(text)
+            except ValueError:
+                key = text.strip().casefold()
+                first = 0 if self.kind == "enumerated" else 1
+                matches = [number for number, label in enumerate(self.states, first)
+                           if key and label.strip().casefold() == key]
+                if len(matches) != 1:
+                    raise ValueError("Enter a valid state number or a unique state label.") from None
+                value = matches[0]
+            return self.validate_integer(value)
         raise ValueError(f"Unsupported setting type {self.kind}.")
+
+    def validate_integer(self, value):
+        lower, upper = (-2**31, 2**31 - 1) if self.kind == "signed" else (0, 2**32 - 1)
+        if self.states:
+            lower, upper = (0, len(self.states) - 1) if self.kind == "enumerated" else (1, len(self.states))
+        elif self.state_count is not None:
+            lower, upper = 1, self.state_count
+        if type(value) is not int or not lower <= value <= upper:
+            raise ValueError(f"Enter an integer from {lower} to {upper}.")
+        return value
+
+    def select_state(self, value, labels, kind):
+        if self.kind != kind or self.states != labels:
+            raise ValueError("The BACnet state labels or datatype changed. Refresh the point and try again.")
+        return self.validate_integer(value)
 
     def compatible(self, other):
         return (self.kind, self.units, self.states, self.state_count) == (
@@ -139,32 +151,33 @@ def property_units(units):
     return "degrees-celsius" if units == "°C" else units
 
 
-async def write_selected(adapter, entries, requested, publish):
+async def write_selected(adapter, entries, requested, publish, *, preflight=None):
     """Resolve live datatypes before writing, then verify each target independently."""
     changes = []
     async with adapter.client() as client:
-        for target, prop in entries:
+        for checked, (target, prop) in enumerate(entries, 1):
             try:
                 current = await adapter.read_setting(client, target)
-                observed = prop.binary_state if prop.states else current.parse(str(prop.value))
                 if (property_units(current.units) != property_units(prop.units)
-                        or (prop.states and (current.kind != "enumerated" or current.states != prop.states))
                         or (prop.data_type and prop.data_type != current.kind)):
-                    raise ValueError("The units, datatype or state labels changed. Refresh and try again.")
+                    raise ValueError("The units or datatype changed. Refresh and try again.")
+                if prop.state_labels:
+                    value = current.select_state(requested, prop.state_labels, prop.state_kind)
+                    observed = prop.state_number
+                else:
+                    value = current.parse(requested)
+                    observed = current.parse(str(prop.value))
                 if current.value != observed:
                     outcome = Outcome(Change(target, current, current), "Review again", current,
                                       "The value changed since it was displayed.")
                     publish((target, outcome, ""))
                     continue
-                if prop.states:
-                    if type(requested) is not int or requested not in (0, 1):
-                        raise ValueError("Choose a binary state.")
-                    value = requested
-                else:
-                    value = current.parse(requested)
                 changes.append(Change(target, current, replace(current, value=value)))
             except (OSError, TimeoutError, ValueError, Rejected) as error:
                 publish((target, None, str(error) or type(error).__name__))
+            finally:
+                if preflight is not None:
+                    preflight(checked)
 
         if changes and any(not change.old.compatible(changes[0].old) for change in changes):
             for change in changes:
@@ -226,7 +239,7 @@ async def write_and_verify(adapter, client, change):
         if change.target.priority:
             try:
                 effective = await adapter.read_setting(client, replace(change.target, priority=None))
-                detail = f"{detail} Effective present value: {effective.value}.".strip()
+                detail = f"{detail} Effective present value: {effective.display_value}.".strip()
             except (TimeoutError, OSError, ValueError, Rejected):
                 detail = f"{detail} Effective present value unavailable.".strip()
         return Outcome(change, "Verified", actual, detail, effective)
@@ -244,16 +257,11 @@ async def read_targets(adapter, targets):
     return tuple(settings)
 
 
-async def write_value(adapter, target, value, *, expected_states=()):
+async def write_value(adapter, target, value, *, expected_states=(), expected_kind="enumerated"):
     async with adapter.client() as client:
         current = await adapter.read_setting(client, target)
-        if expected_states:
-            if current.kind != "enumerated" or current.states != expected_states:
-                raise ValueError("The binary state labels or datatype changed. Refresh the point and try again.")
-            if type(value) is not int or value not in (0, 1):
-                raise ValueError("Select a valid binary state.")
-        else:
-            value = current.parse(value)
+        value = (current.select_state(value, expected_states, expected_kind)
+                 if expected_states else current.parse(value))
         if target.property_id == "max-manager" and not 0 <= value <= 127:
             raise ValueError("Max Manager must be between 0 and 127.")
         new = replace(current, value=value)

@@ -70,7 +70,10 @@ def load_property(row):
     states = row.get("states", [])
     if not isinstance(states, list) or len(states) not in (0, 2) or any(not isinstance(label, str) for label in states):
         raise ValueError("Invalid cached binary state labels.")
-    return Property(**(row | {"states": tuple(states)}))
+    state_text = row.get("state_text", [])
+    if not isinstance(state_text, list) or any(not isinstance(label, str) for label in state_text):
+        raise ValueError("Invalid cached multi-state text.")
+    return Property(**(row | {"states": tuple(states), "state_text": tuple(state_text)}))
 
 
 def load_project(path):
