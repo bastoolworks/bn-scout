@@ -4,10 +4,10 @@ BS-Scout (Building Systems Scout) is a local desktop tool for exploring BACnet n
 
 ## Downloads
 
-Current preview · `v0.1.0-preview.1`
+Current preview · `v0.1.0-preview.2`
 
-- [Download macOS (Apple Silicon)](https://github.com/dimfirst/bs-scout/releases/download/v0.1.0-preview.1/BS-Scout-v0.1.0-preview.1-macos-arm64.zip)
-- [Download Windows (x64)](https://github.com/dimfirst/bs-scout/releases/download/v0.1.0-preview.1/BS-Scout-v0.1.0-preview.1-windows-x64.zip)
+- [Download macOS (Apple Silicon)](https://github.com/dimfirst/bs-scout/releases/download/v0.1.0-preview.2/BS-Scout-v0.1.0-preview.2-macos-arm64.zip)
+- [Download Windows (x64)](https://github.com/dimfirst/bs-scout/releases/download/v0.1.0-preview.2/BS-Scout-v0.1.0-preview.2-windows-x64.zip)
 
 [View all releases](https://github.com/dimfirst/bs-scout/releases)
 
