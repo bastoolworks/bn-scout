@@ -7,7 +7,7 @@ from bs_scout.changes import property_units
 
 
 def selected_value(prop):
-    return prop.binary_state if prop.states else prop.value
+    return prop.state_number if prop.state_labels else prop.value
 
 
 def common_entries(columns):
@@ -18,8 +18,8 @@ def common_entries(columns):
         entries = tuple(column[key] for column in columns)
         props = [prop for _, prop in entries]
         first = props[0]
-        if any((property_units(prop.units), prop.states) != (property_units(first.units), first.states)
-               for prop in props[1:]):
+        if any((property_units(prop.units), prop.states, prop.state_text)
+               != (property_units(first.units), first.states, first.state_text) for prop in props[1:]):
             continue
         if first.identifier == "units" and any(
             property_units(str(prop.value)) != property_units(str(first.value)) for prop in props[1:]

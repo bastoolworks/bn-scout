@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
+    QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
     QLabel, QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
@@ -18,6 +18,7 @@ from bs_scout.templates import (
     Template, compare_template, list_templates, make_template, put_template, read_profile, template_value_property,
 )
 from bs_scout.ui.device_tree import TREE_ITEM_PADDING
+from bs_scout.ui.property_editor import state_choices
 
 
 def property_label(target):
@@ -102,8 +103,8 @@ class ChangeTools:
     def ask_edit(self, rows, relinquish):
         window = self.window
         available = [(target, setting) for target, setting, _ in rows if setting is not None]
-        details = [(target.device.name, str(target.point.identifier),
-                    str(setting.value) if setting else "", error or "Read")
+        details = [(target.device.name, target.point.label,
+                    setting.display_value if setting else "—", error or "Read")
                    for target, setting, error in rows]
         if not available:
             self.table("Individual values", ("Device", "Point", "Actual value", "Status"), details)
@@ -115,17 +116,18 @@ class ChangeTools:
             return
         mixed = any(setting.value != reference.value for _, setting in available)
         if not self.table("Current settings", ("Device", "Point", "Actual value", "Status"), details,
-                          note=f"Common value: {'…' if mixed else reference.value}", accept="Edit value"):
+                          note=f"Common value: {'…' if mixed else reference.display_value}", accept="Edit value"):
             return
         if relinquish:
             value = None
+        elif reference.states:
+            value = self.choose_state(reference, mixed)
+            if value is None:
+                return
         else:
             hint = f"New value ({reference.kind})"
             if reference.units:
                 hint += f" · {reference.units}"
-            if reference.states:
-                base = 0 if reference.kind == "enumerated" else 1
-                hint += "\n" + ", ".join(f"{i}: {state}" for i, state in enumerate(reference.states, base))
             default = "" if mixed or reference.value is None else str(reference.value)
             value, ok = QInputDialog.getText(window, "Edit setting", hint, text=default)
             if not ok:
@@ -137,6 +139,26 @@ class ChangeTools:
                 return
         self.confirm_changes(tuple(Change(target, old, replace(old, value=value)) for target, old in available),
                              tuple(f"{target.label} · {error}" for target, setting, error in rows if setting is None))
+
+    def choose_state(self, reference, mixed):
+        dialog = QDialog(self.window)
+        dialog.setWindowTitle("Edit setting")
+        layout = QVBoxLayout(dialog)
+        picker = QComboBox()
+        picker.setAccessibleName("New state")
+        picker.setPlaceholderText("Choose a state")
+        for number, label in state_choices(reference.states, 0 if reference.kind == "enumerated" else 1):
+            picker.addItem(label, number)
+        picker.setCurrentIndex(-1 if mixed else picker.findData(reference.value))
+        layout.addWidget(picker)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok.setEnabled(picker.currentIndex() >= 0)
+        picker.currentIndexChanged.connect(lambda index: ok.setEnabled(index >= 0))
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        return picker.currentData() if dialog.exec() else None
 
     def confirm_changes(self, changes, blocked=(), template=None):
         window = self.window
@@ -270,7 +292,7 @@ class ChangeTools:
         listing.setColumnWidth(1, 190)
         for row, point in enumerate(candidates):
             prop = point.present_value or next((entry for entry in point.properties if entry.identifier == "present-value"), None)
-            value = f"{prop.display_state_value} {prop.display_units}".rstrip() if prop is not None else "—"
+            value = f"{prop.display_value} {prop.display_units}".rstrip() if prop is not None else "—"
             for column, text in enumerate((point.label, value)):
                 item = QTableWidgetItem(text)
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)

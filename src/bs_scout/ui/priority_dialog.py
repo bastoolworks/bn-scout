@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from bs_scout.explorer import Property
-from bs_scout.ui.property_editor import binary_choices
+from bs_scout.ui.property_editor import state_choices
 
 
 def priority_label(number):
@@ -138,9 +138,7 @@ class PriorityDialog(QDialog):
 
         choices = ()
         if reference.states:
-            binary = reference.kind == "enumerated" and len(reference.states) == 2
-            labels = binary_choices(reference.states) if binary else reference.states
-            choices = enumerate(labels, 0 if reference.kind == "enumerated" else 1)
+            choices = state_choices(reference.states, 0 if reference.kind == "enumerated" else 1)
         elif reference.kind == "boolean":
             choices = ((False, "False"), (True, "True"))
         if choices:

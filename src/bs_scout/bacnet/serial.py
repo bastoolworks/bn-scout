@@ -136,7 +136,7 @@ class SerialAdapter(ObjectReader):
             return [object_pair(entry.value) for entry in value]
         if prop == "property-list":
             return tuple(str(PropertyIdentifier(item.value)) for item in value)
-        if prop == "state-text":
+        if prop in {"state-text", "alarm-values", "fault-values"}:
             if not isinstance(value, (list, tuple)):
                 return None
             return tuple(getattr(item, "value", item) for item in value)

@@ -897,7 +897,7 @@ class ExplorerWindow(QMainWindow):
                 item = QTableWidgetItem(str(text))
                 if column == 1 and edit is not None:
                     item.setData(Qt.ItemDataRole.UserRole, edit)
-                    if edit[1].states:
+                    if edit[1].state_labels:
                         item.setToolTip("Double-click, choose a state, then press Enter to write and verify.")
                     else:
                         item.setToolTip("Double-click to edit, then press Enter to write and verify.")
@@ -972,7 +972,7 @@ class ExplorerWindow(QMainWindow):
         )
         writable = supported or self.has_priority(target)
         return (self.live is not None and writable
-                and (not prop.states or prop.binary_state is not None)
+                and (not prop.state_labels or prop.state_number is not None)
                 and self.property_key(target) not in self.read_only_properties)
 
     @Slot(QTableWidgetItem)
@@ -981,18 +981,19 @@ class ExplorerWindow(QMainWindow):
         if edit is None or self.live is None:
             return
         target, prop = edit
-        requested = item.data(Qt.ItemDataRole.EditRole) if prop.states else item.text()
-        observed = prop.binary_state if prop.states else prop.display_value
-        if requested == observed and not prop.states:
+        requested = item.data(Qt.ItemDataRole.EditRole) if prop.state_labels else item.text()
+        observed = prop.state_number if prop.state_labels else prop.display_value
+        if requested == observed and not prop.state_labels:
             return
         # Keep showing the observed value until the device confirms the change.
         with QSignalBlocker(self.details):
             item.setText(prop.display_value)
         if requested == observed:
             return
+        if prop.state_labels and type(requested) is not int:
+            return
         if isinstance(target, tuple):
-            if not prop.states or requested in (0, 1):
-                self.start_multi_write(target, requested)
+            self.start_multi_write(target, requested)
             return
         if self.job is not None:
             self.status.setText("Value hasn’t been recorded. Wait for the current operation to finish.")
@@ -1010,7 +1011,8 @@ class ExplorerWindow(QMainWindow):
         if target.property_id in {"object-identifier", "max-manager"} and not self.confirm_device_change(target, requested):
             return
         self.start_operation(
-            "inline-write", lambda _publish: write_value(adapter, target, requested, expected_states=prop.states),
+            "inline-write", lambda _publish: write_value(adapter, target, requested,
+                                                         expected_states=prop.state_labels, expected_kind=prop.state_kind),
             "Writing and verifying value…", timeout=40, writing=True,
             completed=lambda outcome: self.finish_inline_write(outcome, prop)
         )

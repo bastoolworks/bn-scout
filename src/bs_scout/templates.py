@@ -71,7 +71,9 @@ class Template:
                 raise ValueError("Invalid or duplicate template setting.")
             if isinstance(setting.value, float) and not math.isfinite(setting.value):
                 raise ValueError("Template numbers must be finite.")
-            if setting.kind not in {"character_string", "boolean"}:
+            if type(setting.value) is int:
+                setting.validate_integer(setting.value)
+            elif type(setting.value) is float:
                 setting.parse(str(setting.value))
             if property_id == "description" and setting.kind != "character_string":
                 raise ValueError("Descriptions must be text.")

@@ -264,18 +264,26 @@ def test_ip_protocol_read_write_readback_and_rebind():
             assert not next(point for point in scan.points if point.name == "Second setpoint").commandable
             mode = next(point for point in scan.points if point.name == "Operating mode")
             assert mode.present_value.value == 3
-            assert mode.present_value.display_state_value == "Auto"
-            detail = next(row for row in await adapter.read_properties(target.device, mode)
-                          if row.identifier == "present-value")
-            assert detail.display_state_value == "Auto"
+            assert mode.present_value.display_value == "Auto"
+            mode_properties = {row.identifier: row for row in await adapter.read_properties(target.device, mode)}
+            detail = mode_properties["present-value"]
+            assert detail.display_value == "Auto"
+            assert mode_properties["state-text"].display_value == "1 · Off, 3 · Auto"
             template, skipped = await make_template(adapter, target.device, (mode,), "Loopback", lambda _: None)
             assert not skipped
             assert [(entry.property_id, entry.setting.kind, entry.setting.value) for entry in template.entries] == [
                 ("present-value", "unsigned", 3)
             ]
             assert template.entries[0].setting.display_value == "Auto"
-            assert replace(detail, value=2).display_state_value == "2"
-            assert replace(detail, value=4).display_state_value == "4"
+            assert replace(detail, value=2).display_value == "2"
+            assert replace(detail, value=4).display_value == "4"
+            mode_target = replace(target, point=mode)
+            with pytest.raises(ValueError, match="state labels or datatype changed"):
+                await write_value(adapter, mode_target, 1, expected_states=("On", "", "Auto"),
+                                  expected_kind="unsigned")
+            written = await write_value(adapter, mode_target, 1, expected_states=("Off", "", "Auto"),
+                                        expected_kind="unsigned")
+            assert written.state == "Verified" and written.actual.display_value == "Off"
             valve = next(point for point in scan.points if point.name == "Valve command")
             valve_target = replace(target, point=valve)
             valve_command = replace(valve_target, priority=16)

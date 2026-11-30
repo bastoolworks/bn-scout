@@ -1,10 +1,12 @@
 """Require explicit Enter before committing a live table edit."""
 
+from collections import Counter
+
 from PySide6.QtCore import QEvent, QRect, Qt
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QComboBox, QStyle, QStyledItemDelegate, QStyleOptionFocusRect, QStyleOptionViewItem
 
-from bs_scout.explorer import DEFAULT_BINARY_STATES
+from bs_scout.explorer import DEFAULT_BINARY_STATES, state_label
 from bs_scout.ui.multi_selection import eye_icon
 
 
@@ -22,6 +24,20 @@ def binary_choices(states):
     if states[0].casefold() == states[1].casefold():
         return tuple(f"{label} ({state})" for label, state in zip(states, DEFAULT_BINARY_STATES))
     return states
+
+
+def state_choices(labels, first):
+    if first == 0 and len(labels) == 2:
+        return tuple(enumerate(binary_choices(labels)))
+    choices = [(number, state_label(number, labels, first)) for number in range(first, first + len(labels))]
+    occurrences = Counter(label.strip().casefold() for _, label in choices)
+    options = []
+    for number, label in choices:
+        text = label.strip()
+        duplicate = occurrences[text.casefold()] > 1
+        looks_like_another_state = text.lstrip("+-").isdecimal() and text != str(number)
+        options.append((number, f"{label} · State {number}" if duplicate or looks_like_another_state else label))
+    return tuple(options)
 
 
 class PropertyEditor(QStyledItemDelegate):
@@ -72,16 +88,18 @@ class PropertyEditor(QStyledItemDelegate):
 
     def createEditor(self, parent, option, index):
         edit = index.data(Qt.ItemDataRole.UserRole)
-        if edit is not None and edit[1].states:
+        if edit is not None and (prop := edit[1]).state_labels:
             editor = QComboBox(parent)
-            editor.addItems(binary_choices(edit[1].states))
+            editor.setPlaceholderText("Choose a state")
+            for number, label in state_choices(prop.state_labels, 0 if prop.states else 1):
+                editor.addItem(label, number)
             return editor
         return super().createEditor(parent, option, index)
 
     def setEditorData(self, editor, index):
         if isinstance(editor, QComboBox):
-            state = index.data(Qt.ItemDataRole.UserRole)[1].binary_state
-            editor.setCurrentIndex(state if state is not None else -1)
+            state = index.data(Qt.ItemDataRole.UserRole)[1].state_number
+            editor.setCurrentIndex(editor.findData(state) if state is not None else -1)
         else:
             super().setEditorData(editor, index)
 
@@ -100,6 +118,7 @@ class PropertyEditor(QStyledItemDelegate):
         if editor is not self._committing:
             return
         if isinstance(editor, QComboBox):
-            model.setData(index, editor.currentIndex(), Qt.ItemDataRole.EditRole)
+            if (state := editor.currentData()) is not None:
+                model.setData(index, state, Qt.ItemDataRole.EditRole)
         else:
             super().setModelData(editor, model, index)

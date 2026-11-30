@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from bacpypes3.primitivedata import Double, Real
 
 from bs_scout.changes import MissingProperty, Rejected
-from bs_scout.explorer import BINARY_OBJECT_TYPES, ObjectIdentifier, Point, Property, binary_state_labels
+from bs_scout.explorer import BINARY_OBJECT_TYPES, ObjectIdentifier, Point, Property, binary_state_labels, state_label
 
 
 BINARY_TEXT_PROPERTIES = ("inactive-text", "active-text")
@@ -17,7 +17,7 @@ def multi_state_labels(labels):
     if not isinstance(labels, (list, tuple)):
         return ()
     # Keep empty entries in place so that subsequent labels retain their BACnet index.
-    return tuple(str(label) if isinstance(label, str) and label.strip() else "" for label in labels)
+    return tuple(str(label) if isinstance(label, str) else "" for label in labels)
 
 
 @dataclass(frozen=True)
@@ -342,15 +342,21 @@ class ObjectReader:
         if isinstance(value, (Real, Double)):
             value = float(value)
         state_value = prop in {"present-value", "relinquish-default"}
-        if state_value and state_text and isinstance(value, int) and not isinstance(value, bool):
+        multi_state_value = prop in {"present-value", "relinquish-default", "feedback-value"}
+        if multi_state_value and state_text and isinstance(value, int) and not isinstance(value, bool):
             value = int(value)
+        elif prop == "state-text":
+            value = ", ".join(f"{index} · {label}" for index, label in enumerate(state_text, 1) if label.strip()) or "—"
+        elif state_text and prop in {"alarm-values", "fault-values"} and isinstance(value, (list, tuple)):
+            value = ", ".join(state_label(int(entry), state_text, 1) for entry in value
+                              if isinstance(entry, int) and not isinstance(entry, bool)) or "—"
         if prop in {"protocol-services-supported", "protocol-object-types-supported"}:
             value = str(value).replace(";", "; ")
         return Property(
             labels.get(prop, prop.replace("-", " ").capitalize()),
             value if type(value) in (str, int, float, bool) else str(value),
             unit_label if state_value else "",
-            prop, data_type, states if state_value else (), state_text if state_value else (),
+            prop, data_type, states if state_value else (), state_text if multi_state_value else (),
         )
 
     async def read_template_fields(self, client, target):
@@ -398,10 +404,8 @@ class ObjectReader:
             labels = [await metadata(prop) for prop in BINARY_TEXT_PROPERTIES]
             states = binary_state_labels(*labels)
         elif kind.startswith("multi-state-"):
-            labels = await metadata("state-text")
-            if labels:
-                states = tuple(map(str, labels))
-            else:
+            states = multi_state_labels(await metadata("state-text"))
+            if not states:
                 count = await metadata("number-of-states")
                 if not isinstance(count, int) or count < 1:
                     raise ValueError("The controller did not report its state count.")

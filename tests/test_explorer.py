@@ -2,6 +2,8 @@ import asyncio
 import time
 from threading import Event
 
+import pytest
+
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -977,7 +979,16 @@ def test_inline_multiwrite_shows_actual_values_and_lists_failed_targets(tmp_path
         app.processEvents()
 
 
-def test_two_devices_share_matching_points_and_can_multiwrite_binary_values(tmp_path):
+@pytest.mark.parametrize(
+    "object_type, kind, labels, initial, selected, expected_label, expected_writes",
+    [
+        ("binary-value", "enumerated", ("Closed", "Open"), (0, 1), 1, "Open", [(1, 1)]),
+        ("multi-state-value", "unsigned", ("2", "Manual", "Manual"), (1, 3), 2, "Manual", [(1, 2), (2, 2)]),
+    ],
+)
+def test_two_devices_share_matching_points_and_can_multiwrite_states(
+    tmp_path, object_type, kind, labels, initial, selected, expected_label, expected_writes
+):
     from contextlib import asynccontextmanager
 
     from PySide6.QtCore import QSettings, Qt
@@ -987,8 +998,7 @@ def test_two_devices_share_matching_points_and_can_multiwrite_binary_values(tmp_
     from bs_scout.explorer import Device, ObjectIdentifier, Point
 
     class Controller:
-        values = {1: 0, 2: 1}
-        states = ("Closed", "Open")
+        values = {1: initial[0], 2: initial[1]}
         writes = []
 
         @asynccontextmanager
@@ -996,7 +1006,7 @@ def test_two_devices_share_matching_points_and_can_multiwrite_binary_values(tmp_
             yield self
 
         async def read_setting(self, _client, target):
-            return Setting(self.values[target.device.instance], "enumerated", states=self.states)
+            return Setting(self.values[target.device.instance], kind, states=labels)
 
         async def write_setting(self, _client, target, setting):
             self.writes.append((target.device.instance, setting.value))
@@ -1012,23 +1022,34 @@ def test_two_devices_share_matching_points_and_can_multiwrite_binary_values(tmp_
         roots = []
         for device_id, state in controller.values.items():
             root = window.add_device(Device(device_id, f"Fixture {device_id}", (), f"192.0.2.{device_id}"))
-            value = Property("Present value", state, identifier="present-value", states=controller.states)
-            window.add_point(root, Point(ObjectIdentifier("binary-value", 1), "Damper", "", present_value=value))
-            window.add_point(root, Point(ObjectIdentifier("binary-value", 2), f"Different name {device_id}", "",
-                                         present_value=value))
+            state_metadata = {"states": labels} if kind == "enumerated" else {"state_text": labels}
+            value = Property("Present value", state, identifier="present-value", **state_metadata)
+            window.add_point(root, Point(ObjectIdentifier(object_type, 1), "Damper", "", present_value=value))
+            if kind == "unsigned":
+                mismatched = Property("Present value", state, identifier="present-value",
+                                      state_text=("Off", f"Controller {device_id}", "Auto"))
+                window.add_point(root, Point(ObjectIdentifier(object_type, 2), "Unmatched state labels", "",
+                                             present_value=mismatched))
+            else:
+                window.add_point(root, Point(ObjectIdentifier(object_type, 2), f"Different name {device_id}", "",
+                                             present_value=value))
             roots.append(root)
         window.tree.setCurrentItem(roots[0])
         roots[1].setSelected(True)
         assert window.multi_ready and window.details.rowCount() == 1
-        assert window.details.item(0, 0).text() == "BV1 · Damper"
+        assert window.details.item(0, 0).text() == f"{ObjectIdentifier(object_type, 1).short} · Damper"
         assert window.details.item(0, 1).text() == "..."
         window.details.editItem(window.details.item(0, 1))
         combo = next(widget for widget in window.details.findChildren(QComboBox) if widget.isVisible())
         assert combo.currentIndex() == -1
-        combo.setCurrentIndex(1)
+        if kind == "unsigned":
+            assert [combo.itemText(i) for i in range(combo.count())] == [
+                "2 · State 1", "Manual · State 2", "Manual · State 3",
+            ]
+        combo.setCurrentIndex(combo.findData(selected))
         QTest.keyClick(combo, Qt.Key.Key_Return)
-        wait_for(lambda: window.job is None and window.details.item(0, 1).text() == "Open")
-        assert controller.writes == [(1, 1)]
+        wait_for(lambda: window.job is None and window.details.item(0, 1).text() == expected_label)
+        assert controller.writes == expected_writes
         assert window.details.cellWidget(0, 2) is None
     finally:
         window.dirty = False
@@ -1241,6 +1262,13 @@ def test_priority_popup_prefills_analog_value_and_validates_unnamed_multistate_v
         assert not popup.write_button.isEnabled()
         popup.text.setText("3")
         assert popup.proposed_value() == replace(current, value=3)
+        labelled = Setting(2, "unsigned", states=("Cooling", "Fan", "Off"))
+        slots = (None,) * 15 + (2,)
+        popup.show_snapshots(((multi, labelled, slots, ""),))
+        assert popup.states.currentText() == "Fan"
+        assert popup.slots.item(15, 1).text() == "Fan"
+        popup.states.setCurrentIndex(popup.states.findData(3))
+        assert popup.proposed_value() == replace(labelled, value=3)
     finally:
         popup.close()
         app.processEvents()
