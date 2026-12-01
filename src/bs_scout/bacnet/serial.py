@@ -4,6 +4,7 @@ import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from time import monotonic
 
 import rusty_bacnet as native
 from bacpypes3.basetypes import (
@@ -79,7 +80,7 @@ class SerialAdapter(ObjectReader):
     async def probe_online(self, client, device):
         identifier, prop = self._identifiers(f"device,{device.instance}", "object-identifier")
         try:
-            await client.read_property(device.address, identifier, prop)
+            await self._read_property(client, device, identifier, prop)
         except native.BacnetTransportError:
             return None
         except (native.BacnetTimeoutError, TimeoutError):
@@ -111,12 +112,12 @@ class SerialAdapter(ObjectReader):
         config = self.connection
         limits = {"low_limit": config.low, "high_limit": config.high} if (config.low, config.high) != (0, 4194302) else {}
         devices = {}
-        forwarding_stations = set()
+        routed = {}
 
-        def add(instance, mac):
-            key = instance, mac
+        def add(instance, address):
+            key = instance, address
             if key not in devices:
-                device = Device(instance, f"Device {instance}", (), str(mac),
+                device = Device(instance, f"Device {instance}", (), address,
                                 datetime.now(UTC).isoformat(timespec="seconds"))
                 devices[key] = device
                 publish(device)
@@ -135,15 +136,18 @@ class SerialAdapter(ObjectReader):
                     if (mac == config.mac or not config.first_station <= mac <= config.last_station
                             or not config.low <= instance <= config.high):
                         continue
-                    if sighting.source_network is not None or sighting.source_address is not None:
-                        forwarding_stations.add(mac)
-                    else:
-                        add(instance, mac)
+                    if sighting.source_network is None and sighting.source_address is None:
+                        add(instance, str(mac))
+                    elif (address := self._routed_address(sighting)) is not None:
+                        routed[instance, address] = str(mac)
                 if attempt > 0 and devices and len(devices) == previous_count:
                     break
-            unresolved = forwarding_stations.difference(mac for _, mac in devices)
-            for instance, mac in await self.identify_forwarding_stations(client, unresolved, limits):
-                add(instance, mac)
+            unresolved = set(routed.values()).difference(address for _, address in devices)
+            for instance, address in await self.identify_forwarding_stations(client, unresolved, limits):
+                add(instance, address)
+            for (instance, address), hop in routed.items():
+                if (instance, hop) not in devices:
+                    add(instance, address)
             for key, device in devices.items():
                 devices[key] = await self.device_metadata(client, device)
                 publish(devices[key])
@@ -156,32 +160,58 @@ class SerialAdapter(ObjectReader):
             return ()
         # A global reply can carry the forwarding router's MAC. Some routers
         # also attach a network source address to their own I-Am.
-        await client.clear_devices()
-        for mac in sorted(stations):
-            await client.who_is_directed(str(mac), **limits)
+        started = monotonic()
+        for address in sorted(stations, key=int):
+            await client.who_is_directed(address, **limits)
         await asyncio.sleep(2)
 
         verified = []
         for sighting in await client.discovered_devices():
-            if len(sighting.mac_address) != 1:
+            if len(sighting.mac_address) != 1 or sighting.seconds_since_seen > monotonic() - started:
                 continue
-            mac = sighting.mac_address[0]
+            address = str(sighting.mac_address[0])
             instance = sighting.object_identifier.instance
-            if mac not in stations or not self.connection.low <= instance <= self.connection.high:
+            if address not in stations or not self.connection.low <= instance <= self.connection.high:
                 continue
             # An unicast read to this link address must confirm its own ID.
-            candidate = Device(instance, "", (), str(mac))
+            candidate = Device(instance, "", (), address)
             identity = await self._read(client, candidate, f"device,{instance}", "object-identifier")
             if identity == sighting.object_identifier:
-                verified.append((instance, mac))
-                stations.remove(mac)
+                verified.append((instance, address))
+                stations.remove(address)
         return verified
+
+    @staticmethod
+    def _routed_address(sighting):
+        if (sighting is not None and len(sighting.mac_address) == 1
+                and sighting.source_network is not None and 1 <= sighting.source_network <= 65534
+                and sighting.source_address):
+            return f"{sighting.source_network}:0x{sighting.source_address.hex()}@{sighting.mac_address[0]}"
+        return None
+
+    @classmethod
+    async def _ensure_route(cls, client, device):
+        if cls._routed_address(await client.get_device(device.instance)) == device.address:
+            return
+        # A new serial client starts with an empty discovery table.
+        for _ in range(2):
+            await client.discover(timeout_ms=5000, low_limit=device.instance, high_limit=device.instance)
+            if cls._routed_address(await client.get_device(device.instance)) == device.address:
+                return
+        raise TimeoutError(f"Could not confirm the route to Device {device.instance}.")
+
+    @classmethod
+    async def _read_property(cls, client, device, identifier, prop, index=None):
+        if "@" in device.address:
+            await cls._ensure_route(client, device)
+            return await client.read_property_from_device(device.instance, identifier, prop, index)
+        return await client.read_property(device.address, identifier, prop, index)
 
     @classmethod
     async def _read(cls, client, device, object_id, prop, index=None):
         identifier, property_id = cls._identifiers(object_id, prop)
         try:
-            result = await client.read_property(device.address, identifier, property_id, index)
+            result = await cls._read_property(client, device, identifier, property_id, index)
         except (native.BacnetError, TimeoutError):
             return None
         return cls._normalise(result, prop, index)
@@ -222,8 +252,13 @@ class SerialAdapter(ObjectReader):
         identifier, _ = cls._identifiers(object_id, "object-name")
         properties = [(cls._identifiers(object_id, prop)[1], None) for prop in props]
         try:
-            response = await client.read_property_multiple(device.address, [(identifier, properties)])
-        except native.BacnetError:
+            specs = [(identifier, properties)]
+            if "@" in device.address:
+                await cls._ensure_route(client, device)
+                response = await client.read_property_multiple_from_device(device.instance, specs)
+            else:
+                response = await client.read_property_multiple(device.address, specs)
+        except (native.BacnetError, TimeoutError):
             return None
         result = {}
         for item in response[0]["results"] if response else ():
@@ -244,7 +279,7 @@ class SerialAdapter(ObjectReader):
     async def _setting_value(cls, client, device, object_id, prop, index=None):
         identifier, property_id = cls._identifiers(object_id, prop)
         try:
-            result = await client.read_property(device.address, identifier, property_id, index)
+            result = await cls._read_property(client, device, identifier, property_id, index)
         except native.BacnetTimeoutError as error:
             raise TimeoutError(str(error)) from error
         except native.BacnetError as error:
@@ -273,7 +308,12 @@ class SerialAdapter(ObjectReader):
             encode = getattr(native.PropertyValue, setting.kind)
             value = native.PropertyValue.null() if setting.value is None else encode(setting.value)
         try:
-            await client.write_property(target.device.address, identifier, property_id, value, priority=target.priority)
+            if "@" in target.device.address:
+                await self._ensure_route(client, target.device)
+                await client.write_property_to_device(target.device.instance, identifier, property_id, value,
+                                                      priority=target.priority)
+            else:
+                await client.write_property(target.device.address, identifier, property_id, value, priority=target.priority)
         except native.BacnetTimeoutError as error:
             raise TimeoutError(str(error)) from error
         except native.BacnetTransportError as error:

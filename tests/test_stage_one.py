@@ -643,7 +643,8 @@ def test_serial_discovery_verifies_a_router_that_announces_itself_with_a_network
     def response(instance, mac, network=None):
         identifier = serial.native.ObjectIdentifier(serial.native.ObjectType.DEVICE, instance)
         return SimpleNamespace(object_identifier=identifier, mac_address=bytes([mac]), source_network=network,
-                               source_address=b"\xc0\x00\x02\x09\xba\xc0" if network else None)
+                               source_address=b"\xc0\x00\x02\x09\xba\xc0" if network else None,
+                               seconds_since_seen=0)
 
     router = response(112, 5, 1)
     routed_peer = response(999001, 5, 222)
@@ -653,9 +654,6 @@ def test_serial_discovery_verifies_a_router_that_announces_itself_with_a_network
     class Client:
         async def discover(self, **_limits):
             return [local, routed_peer, router]
-
-        async def clear_devices(self):
-            calls.append("clear")
 
         async def who_is_directed(self, address, **_limits):
             calls.append(("directed", address))
@@ -683,10 +681,61 @@ def test_serial_discovery_verifies_a_router_that_announces_itself_with_a_network
 
     progress = []
     devices = asyncio.run(Adapter(serial.SerialConnection("fixture", 19200, 0)).discover(progress.append))
-    assert [(device.instance, device.address) for device in devices] == [(153020, "21"), (112, "5")]
-    assert all(device.instance != 999001 for device in progress)
-    assert calls == ["clear", ("directed", "5"),
+    assert [(device.instance, device.address) for device in devices] == [
+        (153020, "21"), (112, "5"), (999001, "222:0xc0000209bac0@5"),
+    ]
+    assert all(device.address != "5" for device in progress if device.instance == 999001)
+    assert calls == [("directed", "5"),
                      ("5", "device,999001", "object-identifier"), ("5", "device,112", "object-identifier")]
+
+
+@pytest.mark.parametrize("route_matches", [True, False])
+def test_serial_routed_requests_verify_the_discovered_route_before_dispatching(route_matches):
+    from types import SimpleNamespace
+    from bs_scout.bacnet import serial
+
+    gateway = Device(42, "Gateway", (), "222:0xc00002f1bac0@5")
+    calls = []
+
+    class Client:
+        binding = None
+
+        async def get_device(self, _instance):
+            return self.binding
+
+        async def discover(self, **limits):
+            calls.append(("discover", limits))
+            self.binding = SimpleNamespace(mac_address=b"\x05" if route_matches else b"\x06",
+                                           source_network=222, source_address=b"\xc0\x00\x02\xf1\xba\xc0")
+
+        async def read_property_from_device(self, instance, *args):
+            calls.append(("read", instance))
+            return serial.native.PropertyValue.character_string("Gateway")
+
+        async def read_property_multiple_from_device(self, instance, _specs):
+            calls.append(("bulk", instance))
+            return []
+
+        async def write_property_to_device(self, instance, *args, **kwargs):
+            calls.append(("write", instance))
+
+    async def trial():
+        adapter = serial.SerialAdapter(serial.SerialConnection("fixture", 19200, 0))
+        client = Client()
+        target = Target(gateway, Point(gateway.object_identifier, gateway.name, ""), "object-name")
+        value = await adapter._read(client, gateway, "device,42", "object-name")
+        if route_matches:
+            assert value == "Gateway"
+            assert await adapter._multiple(client, gateway, "device,42", ("object-name",)) == {}
+            await adapter.write_setting(client, target, Setting("New label", "character_string"))
+        else:
+            assert value is None
+            with pytest.raises(TimeoutError, match="confirm the route"):
+                await adapter.write_setting(client, target, Setting("New label", "character_string"))
+
+    asyncio.run(trial())
+    discover = ("discover", {"timeout_ms": 5000, "low_limit": 42, "high_limit": 42})
+    assert calls == ([discover, ("read", 42), ("bulk", 42), ("write", 42)] if route_matches else [discover] * 4)
 
 
 def test_serial_normalises_native_object_list_and_property_list():

@@ -416,6 +416,8 @@ def test_device_summary_separates_routed_and_direct_addresses():
         ("20:21@192.0.2.9:47809", {"Network": "20", "MAC address": "21", "Router IP address": "192.0.2.9"}),
         ("21", {"Network": "0", "MAC address": "21"}),
         ("30:192.0.2.4@192.0.2.9", {"Network": "30", "IP address": "192.0.2.4", "Router IP address": "192.0.2.9"}),
+        ("5", {"Network": "0", "MAC address": "5"}),
+        ("222:0xc00002f1bac0@5", {"Network": "222", "IP address": "192.0.2.241", "Router MAC address": "5"}),
     ]
     try:
         for instance, (address, expected) in enumerate(cases, start=1):
@@ -427,6 +429,9 @@ def test_device_summary_separates_routed_and_direct_addresses():
             }
             assert rows == {"Device instance": str(instance), **expected}
         assert window.devices[(2, cases[1][0])].parent() is window.devices[(1, cases[0][0])]
+        serial_router = window.devices[(5, "5")]
+        assert window.devices[(6, cases[5][0])].parent() is serial_router
+        assert serial_router.isExpanded()
     finally:
         window.close()
         app.processEvents()
