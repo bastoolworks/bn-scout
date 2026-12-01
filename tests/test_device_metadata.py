@@ -6,7 +6,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
-from bs_scout.bacnet.reader import PointScan
+from bs_scout.bacnet.reader import DeviceProperties, PointScan
 from bs_scout.explorer import Device, ObjectIdentifier, Point, Property
 from bs_scout.project import Project, load_project, save_project
 from bs_scout.ui.window import ExplorerWindow
@@ -24,6 +24,47 @@ def labels(window):
             for row in range(window.details.rowCount())}
 
 
+def test_discovery_populates_each_device_pane_without_expanding_or_scanning_points(tmp_path):
+    devices = (
+        Device(41, "Controller A", (), "192.0.2.2", point_count=197),
+        Device(42, "Controller B", (), "192.0.2.3", point_count=1),
+    )
+
+    class Adapter:
+        async def discover(self, publish, *, publish_properties):
+            for device in devices:
+                publish(device)
+            for device in reversed(devices):
+                model = Property("Model name", f"Model {device.instance}", identifier="model-name")
+                publish_properties(DeviceProperties(device, (model,)))
+            return devices
+
+        async def read_properties(self, *_):
+            raise AssertionError("Selecting a device with prefetched properties should not read again.")
+
+        async def scan_points(self, *_args, **_kwargs):
+            raise AssertionError("Discovery should not scan a device's points.")
+
+    app = QApplication.instance() or QApplication([])
+    window = ExplorerWindow(settings=QSettings(str(tmp_path / "prefs"), QSettings.Format.IniFormat))
+    try:
+        window.live = Adapter()
+        window.discover()
+        settle(window)
+        first, second = (window.devices[(device.instance, device.address)] for device in devices)
+        assert window.tree.currentItem() is first
+        assert labels(window)["Model name"] == "Model 41"
+        assert not first.isExpanded() and not second.isExpanded()
+        assert first.childCount() == second.childCount() == 0
+        window.tree.setCurrentItem(second)
+        assert labels(window)["Model name"] == "Model 42"
+        assert window.job is None
+    finally:
+        window.dirty = False
+        window.close()
+        app.processEvents()
+
+
 def test_refresh_and_selection_merge_only_the_own_device_object(tmp_path, monkeypatch):
     device = Device(410, "Fixture router", (), "192.0.2.9", point_count=0)
     own = Point(device.object_identifier, device.name, "")
@@ -33,7 +74,7 @@ def test_refresh_and_selection_merge_only_the_own_device_object(tmp_path, monkey
         connection = SimpleNamespace(low=0, high=4194302)
         inventory = (own,)
 
-        async def discover(self, publish):
+        async def discover(self, publish, *, publish_properties=None):
             publish(device)
             return (device,)
 
@@ -164,7 +205,7 @@ def test_unknown_device_expands_before_slow_metadata_and_can_retry_partial_scan(
         reads = 0
         scans = 0
 
-        async def discover(self, publish):
+        async def discover(self, publish, *, publish_properties=None):
             publish(device)
             return (device,)
 

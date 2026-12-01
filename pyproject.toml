@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "bs-scout"
 version = "0.1.0"
 description = "Local building systems explorer"
+license = "Apache-2.0"
 requires-python = ">=3.13,<3.14"
 dependencies = ["PySide6-Essentials==6.12.0", "bacpypes3==0.1.0", "rusty-bacnet==0.15.0"]
 

@@ -8,6 +8,7 @@ from bs_scout.explorer import Device
 
 
 TREE_ITEM_PADDING = "4px 6px"
+DOWNSTREAM_COUNT_ROLE = Qt.ItemDataRole.UserRole + 2
 
 
 def routing(device):
@@ -18,14 +19,15 @@ def routing(device):
     return "0", station, ""
 
 
-def device_details(device):
+def device_details(device, downstream_count=0):
     network, address, _ = routing(device)
     address_line = f"{'IP' if '.' in address else 'MAC'} {address}" if address else "Offline demo"
     count = device.point_count
     if count is None and device.points:
         count = sum(point.identifier != device.object_identifier for point in device.points)
     points = "Points unknown" if count is None else f"{count} {'point' if count == 1 else 'points'}"
-    return f"Instance {device.instance}", f"Network {network}", address_line, points
+    downstream = f"{downstream_count} {'device' if downstream_count == 1 else 'devices'}"
+    return f"Instance {device.instance}", f"Network {network}", address_line, f"{points} · {downstream}"
 
 
 class DeviceDelegate(QStyledItemDelegate):
@@ -76,7 +78,7 @@ class DeviceDelegate(QStyledItemDelegate):
         if not selected:
             painter.setPen(chrome.palette.color(QPalette.ColorRole.PlaceholderText))
         metrics = QFontMetrics(small)
-        for line in device_details(device):
+        for line in device_details(device, index.data(DOWNSTREAM_COUNT_ROLE) or 0):
             painter.drawText(QRect(rect.x(), top, rect.width(), metrics.height()), alignment,
                              metrics.elidedText(line, Qt.TextElideMode.ElideRight, rect.width()))
             top += metrics.height() + self.subtitle_spacing

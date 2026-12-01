@@ -177,6 +177,40 @@ def test_indexed_inventory_preserves_partial_results():
     assert [str(point.identifier) for point in scan.points] == ["analog-input,1", "binary-input,1"]
 
 
+@pytest.mark.parametrize("recovers", [True, False])
+def test_inventory_retries_when_list_and_count_are_both_unavailable(recovers):
+    attempts = []
+
+    class Peer(ObjectReader):
+        @asynccontextmanager
+        async def client(self):
+            yield self
+
+        async def _read(self, client, device, object_id, prop, index=None):
+            assert prop == "object-list"
+            attempts.append(index)
+            if recovers and len(attempts) == 3:
+                return [("device", 1), ("network-port", 1)]
+            return None
+
+        async def _multiple(self, client, device, object_id, props):
+            return {"object-name": {"device,1": "Fixture", "network-port,1": "NetworkPort-1"}[object_id]}
+
+    device = Device(1, "Fixture", (), point_count=1)
+    streamed = []
+    operation = Peer().scan_points(device, streamed.append)
+    if recovers:
+        scan = asyncio.run(operation)
+        assert scan.complete
+        assert [point.label for point in scan.points] == ["DV1 · Fixture", "NP1 · NetworkPort-1"]
+        assert attempts == [None, 0, None]
+    else:
+        with pytest.raises(TimeoutError, match="did not return its object list"):
+            asyncio.run(operation)
+        assert attempts == [None, 0, None, 0]
+        assert not streamed
+
+
 def test_ip_protocol_read_write_readback_and_rebind():
     from bacpypes3.app import Application
     from bacpypes3.argparse import SimpleArgumentParser
@@ -376,6 +410,7 @@ def test_routed_discovery_uses_announced_network_and_filters_instances():
     import bacpypes3.settings as bacnet_settings
 
     bacnet_settings.settings.route_aware = True
+    reads = []
 
     class RouterFixture(IPAdapter):
         @asynccontextmanager
@@ -402,14 +437,22 @@ def test_routed_discovery_uses_announced_network_and_filters_instances():
             return [inside, inside, outside]
 
         async def _read(self, app, device, object_id, prop, index=None):
+            reads.append((prop, index))
+            if prop == "object-list":
+                return 1
+            if len(reads) == 1:
+                return None
             return "Downstream fixture"
 
     config = IPConnection(IPv4Interface("192.0.2.1/24"), 47808, IPv4Address("192.0.2.9"), 42, 42)
     progress = []
     devices = asyncio.run(RouterFixture(config).discover(progress.append))
     assert len(devices) == 1 and len(progress) == 2
+    assert reads == [("object-name", None), ("object-list", 0), ("object-name", None)]
+    assert progress[-1] == devices[0]
     assert devices[0].name == "Downstream fixture"
     assert devices[0].address == "20:21@192.0.2.9"
+    assert devices[0].point_count == 0
 
 
 def test_edit_selection_previews_mixed_values_and_reports_verified_results(monkeypatch):
@@ -537,6 +580,84 @@ def test_serial_open_retries_transient_busy(monkeypatch):
 
     asyncio.run(trial())
     assert count == 2
+
+
+def test_serial_discovery_retries_on_same_link_and_applies_both_filters(monkeypatch):
+    from types import SimpleNamespace
+    from bs_scout.bacnet import serial
+
+    calls = []
+    opened = []
+    progress = []
+
+    def sighting(instance, mac):
+        return SimpleNamespace(object_identifier=SimpleNamespace(instance=instance), mac_address=bytes([mac]))
+
+    class Client:
+        async def discover(self, **options):
+            calls.append(options)
+            if len(calls) == 1:
+                return [sighting(42, 1), sighting(79, 21)]
+            return [sighting(42, 21), sighting(42, 21), sighting(43, 22), sighting(42, 77)]
+
+    @asynccontextmanager
+    async def fixture(**options):
+        opened.append(options)
+        yield Client()
+
+    monkeypatch.setattr(serial.native, "BACnetClient", fixture)
+
+    class Adapter(serial.SerialAdapter):
+        async def device_metadata(self, _client, device):
+            assert [item.instance for item in progress if item.name.startswith("Device ")] == [42, 43]
+            return replace(device, name=f"Fixture {device.instance}", point_count=1)
+
+        async def read_properties(self, device, point, *, client=None):
+            assert isinstance(client, Client)
+            assert point.identifier == device.object_identifier
+            return (Property("Model name", device.name, identifier="model-name"),)
+
+    config = serial.SerialConnection("fixture", 19200, 1, low=42, high=43, first_station=1, last_station=22)
+    details = []
+    devices = asyncio.run(Adapter(config).discover(progress.append, publish_properties=details.append))
+    assert len(opened) == 1
+    assert calls == [{"timeout_ms": 5000, "low_limit": 42, "high_limit": 43}] * 2
+    assert [(device.name, device.address) for device in devices] == [("Fixture 42", "21"), ("Fixture 43", "22")]
+    assert [(item.device, item.properties[0].value) for item in details] == [
+        (device, device.name) for device in devices
+    ]
+
+
+def test_serial_normalises_native_object_list_and_property_list():
+    from bs_scout.bacnet import serial
+
+    native = serial.native
+    identifier = native.ObjectIdentifier(native.ObjectType.ANALOG_VALUE, 4)
+    objects = native.PropertyValue.list([native.PropertyValue.object_identifier(identifier)])
+    properties = native.PropertyValue.list([native.PropertyValue.enumerated(85)])
+    assert serial.SerialAdapter._normalise(objects, "object-list") == [("analog-value", 4)]
+    assert serial.SerialAdapter._normalise(properties, "property-list") == ("present-value",)
+    assert serial.SerialAdapter._normalise(native.PropertyValue.unsigned(1), "property-list", 0) == 1
+    assert serial.SerialAdapter._normalise(native.PropertyValue.enumerated(85), "property-list", 1) == "present-value"
+
+
+def test_serial_device_properties_use_bacnet_labels_and_date_formats():
+    from bs_scout.bacnet.serial import SerialAdapter, native
+
+    values = (
+        ("system-status", native.PropertyValue.enumerated(0), "operational"),
+        ("system-status", native.PropertyValue.enumerated(128), "128"),
+        ("segmentation-supported", native.PropertyValue.enumerated(3), "no-segmentation"),
+        ("protocol-services-supported", native.PropertyValue.bit_string(2, b"\x07\x00"),
+         "subscribe-cov; atomic-read-file; atomic-write-file"),
+        ("protocol-object-types-supported", native.PropertyValue.bit_string(7, b"\x80"), "analog-input"),
+        ("local-date", native.PropertyValue.date(2015, 4, 26, 7), "2015-4-26 sun"),
+        ("local-date", native.PropertyValue.date(255, 255, 255, 255), "*-*-* *"),
+        ("local-time", native.PropertyValue.time(10, 39, 32, 0), "10:39:32.00"),
+    )
+    for name, raw, expected in values:
+        value = SerialAdapter._normalise(raw, name)
+        assert SerialAdapter.format_property(name, value).value == expected
 
 
 def test_unused_bacnet_ip_context_releases_udp_port():

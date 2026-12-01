@@ -72,8 +72,12 @@ jobs:
         shell: bash
         timeout-minutes: 2
         run: |
-          ditto -c -k --keepParent dist/BS-Scout.app "$ARCHIVE"
+          mkdir package
+          ditto dist/BS-Scout.app package/BS-Scout.app
+          cp LICENSE package/LICENSE
+          ditto -c -k package "$ARCHIVE"
           ditto -x -k "$ARCHIVE" extracted
+          cmp LICENSE extracted/LICENSE
           codesign --verify --deep --strict extracted/BS-Scout.app
           extracted/BS-Scout.app/Contents/MacOS/BS-Scout --smoke-test
       - name: Zip and launch the Windows package
@@ -81,8 +85,12 @@ jobs:
         shell: pwsh
         timeout-minutes: 2
         run: |
+          Copy-Item LICENSE dist/BS-Scout/LICENSE
           Compress-Archive -Path dist/BS-Scout -DestinationPath $env:ARCHIVE
           Expand-Archive -Path $env:ARCHIVE -DestinationPath extracted
+          if ((Get-FileHash LICENSE).Hash -ne (Get-FileHash extracted/BS-Scout/LICENSE).Hash) {
+            throw "The packaged licence differs from the repository licence."
+          }
           $app = Start-Process -FilePath extracted/BS-Scout/BS-Scout.exe -ArgumentList '--smoke-test' -PassThru -Wait
           if ($app.ExitCode -ne 0) {
             throw "Packaged app smoke test failed with exit code $($app.ExitCode)."

@@ -21,6 +21,8 @@ Keep protocol I/O off the UI thread and behind replaceable adapters. Route direc
 
 Use one shared client for parallel reads of independent BACnet/IP devices and routed networks. Keep requests sequential within each MS/TP trunk. Foreground work cancels background status checks and acquires the transport after the previous client finishes cleanup.
 
+Read Device properties on the discovery connection and cache them on the device's own tree row. Load child point inventories on expansion or an explicit refresh.
+
 Design BS-Scout to work with any device that follows the BACnet standard and object schema. Infer capabilities from BACnet object types, properties, and live responses. Before implementing behavior that could produce wrong or misleading results on other devices, tell the maintainer which devices or implementations could be affected and how the proposed behavior handles the difference. Include a regression check for the difference when feasible.
 
 Reuse the theme and shared controls. Preserve the split explorer, dark-grey primary action, visible focus, concise labels and clear mixed-value state. Make design changes in the shared component when they apply across screens. Keep files named for the workflow or protocol concept they implement. Avoid generic utility folders and speculative extension layers.

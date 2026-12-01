@@ -6,8 +6,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import rusty_bacnet as native
-from bacpypes3.basetypes import EngineeringUnits
-from bacpypes3.primitivedata import ObjectType, PropertyIdentifier, Real
+from bacpypes3.basetypes import (
+    BackupState, DeviceStatus, EngineeringUnits, ObjectTypesSupported, Segmentation, ServicesSupported,
+)
+from bacpypes3.primitivedata import Date, ObjectType, PropertyIdentifier, Real, Time
 
 from bs_scout.bacnet.reader import ObjectReader
 from bs_scout.changes import MissingProperty, Rejected, Setting
@@ -15,6 +17,15 @@ from bs_scout.explorer import Device
 
 
 BAUD_RATES = (9600, 19200, 38400, 57600, 76800, 115200)
+DEVICE_ENUM_TYPES = {
+    "system-status": DeviceStatus,
+    "segmentation-supported": Segmentation,
+    "backup-and-restore-state": BackupState,
+}
+DEVICE_BIT_TYPES = {
+    "protocol-services-supported": ServicesSupported,
+    "protocol-object-types-supported": ObjectTypesSupported,
+}
 
 
 @dataclass(frozen=True)
@@ -96,24 +107,37 @@ class SerialAdapter(ObjectReader):
                     await asyncio.sleep(0.2)
             yield client
 
-    async def discover(self, publish):
+    async def discover(self, publish, *, publish_properties=None):
         config = self.connection
-        devices = []
+        limits = {"low_limit": config.low, "high_limit": config.high} if (config.low, config.high) != (0, 4194302) else {}
+        devices = {}
         async with self.client() as client:
-            sightings = await client.discover(timeout_ms=5000, low_limit=config.low, high_limit=config.high)
-            for sighting in sightings:
-                if len(sighting.mac_address) != 1:
-                    continue
-                mac = sighting.mac_address[0]
-                if not config.first_station <= mac <= config.last_station:
-                    continue
-                instance = sighting.object_identifier.instance
-                device = Device(instance, f"Device {instance}", (), str(mac), datetime.now(UTC).isoformat(timespec="seconds"))
-                publish(device)
-                device = await self.device_metadata(client, device)
-                devices.append(device)
-                publish(device)
-        return tuple(devices)
+            # Retry on the same connection so a station still joining the token ring
+            # gets another Who-Is after the first response window.
+            for _ in range(2):
+                sightings = await client.discover(timeout_ms=5000, **limits)
+                for sighting in sightings:
+                    if len(sighting.mac_address) != 1:
+                        continue
+                    mac = sighting.mac_address[0]
+                    instance = sighting.object_identifier.instance
+                    if (mac == config.mac or not config.first_station <= mac <= config.last_station
+                            or not config.low <= instance <= config.high):
+                        continue
+                    key = instance, mac
+                    if key not in devices:
+                        device = Device(instance, f"Device {instance}", (), str(mac),
+                                        datetime.now(UTC).isoformat(timespec="seconds"))
+                        devices[key] = device
+                        publish(device)
+                if devices:
+                    break
+            for key, device in devices.items():
+                devices[key] = await self.device_metadata(client, device)
+                publish(devices[key])
+            if publish_properties is not None:
+                await self.read_discovered_device_properties(client, devices.values(), publish_properties)
+        return tuple(devices.values())
 
     @classmethod
     async def _read(cls, client, device, object_id, prop, index=None):
@@ -133,15 +157,26 @@ class SerialAdapter(ObjectReader):
 
             if index is not None:
                 return object_pair(value)
-            return [object_pair(entry.value) for entry in value]
+            return [object_pair(getattr(entry, "value", entry)) for entry in value]
         if prop == "property-list":
-            return tuple(str(PropertyIdentifier(item.value)) for item in value)
+            if index is None:
+                return tuple(str(PropertyIdentifier(getattr(item, "value", item))) for item in value)
+            return value if index == 0 else str(PropertyIdentifier(value))
         if prop in {"state-text", "alarm-values", "fault-values"}:
             if not isinstance(value, (list, tuple)):
                 return None
             return tuple(getattr(item, "value", item) for item in value)
         if prop == "units":
             return str(EngineeringUnits(value))
+        if result.tag == "enumerated" and prop in DEVICE_ENUM_TYPES:
+            return DEVICE_ENUM_TYPES[prop](value)
+        if result.tag == "bit_string" and prop in DEVICE_BIT_TYPES:
+            return DEVICE_BIT_TYPES[prop](value.bits)
+        if result.tag == "date":
+            year, month, day, weekday = value
+            return Date((255 if year == 255 else year - 1900, month, day, weekday))
+        if result.tag == "time":
+            return Time(value)
         return Real(value) if result.tag == "real" else value
 
     @classmethod

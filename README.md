@@ -6,16 +6,17 @@ BS-Scout (Building Systems Scout) is a local desktop tool for exploring BACnet n
 
 Current preview · `v0.1.0-preview.2`
 
-- [Download macOS (Apple Silicon)](https://github.com/dimfirst/bs-scout/releases/download/v0.1.0-preview.2/BS-Scout-v0.1.0-preview.2-macos-arm64.zip)
-- [Download Windows (x64)](https://github.com/dimfirst/bs-scout/releases/download/v0.1.0-preview.2/BS-Scout-v0.1.0-preview.2-windows-x64.zip)
+- [Download macOS (Apple Silicon)](https://github.com/bastoolworks/bs-scout/releases/download/v0.1.0-preview.2/BS-Scout-v0.1.0-preview.2-macos-arm64.zip)
+- [Download Windows (x64)](https://github.com/bastoolworks/bs-scout/releases/download/v0.1.0-preview.2/BS-Scout-v0.1.0-preview.2-windows-x64.zip)
 
-[View all releases](https://github.com/dimfirst/bs-scout/releases)
+[View all releases](https://github.com/bastoolworks/bs-scout/releases)
 
 Extract the ZIP, then open `BS-Scout.app` on macOS or run `BS-Scout.exe` from the extracted Windows folder.
 
 ## What works today
 
 - Discover devices over BACnet/IP, including routed MS/TP networks, or connect directly to an MS/TP trunk using a USB RS-485 adapter.
+- Read Device properties during discovery. Expand a device to load its points.
 - Browse devices, objects, live properties and values. Track online status and refresh a selected device or the whole tree.
 - Edit supported properties on one or more points. BS-Scout reads back each write and reports failures. For commandable values, inspect occupied priorities and write or clear a slot.
 - Capture selected settings as a template, import or export templates, and preview the differences before applying a template to compatible devices.
@@ -42,6 +43,7 @@ The demo uses synthetic data and requires no BACnet hardware. Run `python -m bs_
 
 - **BACnet/IP** — Choose **Connect → BACnet/IP** and select the local IPv4 interface. Use UDP port `47808` unless the network uses a different one. Enter a router address to focus discovery on that router and its advertised networks.
 - **Direct MS/TP** — Choose **Connect → Direct MS/TP**, select the USB RS-485 adapter’s serial port, match the trunk baud rate and use a free client MAC within the trunk’s Max Master setting.
+  The PC MAC defaults to 0 for a new connection. If station 0 is occupied, choose another free MAC.
 
 **Connect** starts discovery. Expand a device to load its points or select **Update** to reread the current selection. Double-click a point name to open its properties. Use the eye icon to inspect differing values in a multi-selection. For a commandable value, open **…** to inspect the priority array and choose a slot. The default write priority is 16.
 
@@ -74,7 +76,11 @@ Keep private product specifications outside the checkout. Use the ignored `local
 From an authenticated GitHub CLI session with repository write access, run the workflow on `main` with a new preview tag.
 
 ```sh
-gh workflow run desktop-release.yml --repo dimfirst/bs-scout --ref main -f tag=v0.1.0-preview.1
+gh workflow run desktop-release.yml --repo bastoolworks/bs-scout --ref main -f tag=v0.1.0-preview.3
 ```
 
-The same command works from an SSH terminal with `gh` installed and authenticated. Pushes do not trigger a release. The workflow tests and builds on Windows x64 and Apple Silicon macOS, launches the extracted packages in offline demo mode, then attaches the ZIPs and SHA-256 checksums to a [GitHub prerelease](https://github.com/dimfirst/bs-scout/releases). Use a new tag for each preview. Check the release notes for signing status and hardware coverage.
+The same command works from an SSH terminal with `gh` installed and authenticated. Pushes do not trigger a release. The workflow tests and builds on Windows x64 and Apple Silicon macOS, launches the extracted packages in offline demo mode, then attaches the ZIPs and SHA-256 checksums to a [GitHub prerelease](https://github.com/bastoolworks/bs-scout/releases). Use a new tag for each preview. Check the release notes for signing status and hardware coverage.
+
+## Licence
+
+BS-Scout is licensed under [Apache License 2.0](LICENSE).

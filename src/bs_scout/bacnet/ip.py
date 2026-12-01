@@ -137,7 +137,7 @@ class IPAdapter(ObjectReader):
             app.close()
             await asyncio.sleep(0)
 
-    async def discover(self, publish):
+    async def discover(self, publish, *, publish_properties=None):
         config = self.connection
         seen = {}
         async with self.client() as app:
@@ -177,6 +177,8 @@ class IPAdapter(ObjectReader):
                 seen[(device.instance, device.address)] = device
 
             await self.read_across_links(seen.values(), describe)
+            if publish_properties is not None:
+                await self.read_discovered_device_properties(app, seen.values(), publish_properties)
         return tuple(seen.values())
 
     @staticmethod
