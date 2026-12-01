@@ -86,6 +86,7 @@ class SerialDialog(QDialog):
         for rate in BAUD_RATES:
             self.baud.addItem(str(rate), rate)
         self.baud.setCurrentText("38400")
+        self.baud.setToolTip("Match the baud rate configured on the MS/TP trunk.")
         self.mac = QLineEdit()
         self.mac.setPlaceholderText("Unused station MAC (0–127)")
         self.max_master = IPDialog.number(0, 127, 127)

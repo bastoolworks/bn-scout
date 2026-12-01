@@ -539,6 +539,54 @@ def test_serial_open_retries_transient_busy(monkeypatch):
     assert count == 2
 
 
+def test_serial_discovery_retries_on_same_link_and_applies_both_filters(monkeypatch):
+    from types import SimpleNamespace
+    from bs_scout.bacnet import serial
+
+    calls = []
+    opened = []
+    progress = []
+
+    def sighting(instance, mac):
+        return SimpleNamespace(object_identifier=SimpleNamespace(instance=instance), mac_address=bytes([mac]))
+
+    class Client:
+        async def discover(self, **options):
+            calls.append(options)
+            if len(calls) == 1:
+                return [sighting(42, 1), sighting(79, 21)]
+            return [sighting(42, 21), sighting(42, 21), sighting(43, 22), sighting(42, 77)]
+
+    @asynccontextmanager
+    async def fixture(**options):
+        opened.append(options)
+        yield Client()
+
+    monkeypatch.setattr(serial.native, "BACnetClient", fixture)
+
+    class Adapter(serial.SerialAdapter):
+        async def device_metadata(self, _client, device):
+            assert [item.instance for item in progress if item.name.startswith("Device ")] == [42, 43]
+            return replace(device, name=f"Fixture {device.instance}", point_count=1)
+
+    config = serial.SerialConnection("fixture", 19200, 1, low=42, high=43, first_station=1, last_station=22)
+    devices = asyncio.run(Adapter(config).discover(progress.append))
+    assert len(opened) == 1
+    assert calls == [{"timeout_ms": 5000, "low_limit": 42, "high_limit": 43}] * 2
+    assert [(device.name, device.address) for device in devices] == [("Fixture 42", "21"), ("Fixture 43", "22")]
+
+
+def test_serial_normalises_native_object_list_and_property_list():
+    from bs_scout.bacnet import serial
+
+    native = serial.native
+    identifier = native.ObjectIdentifier(native.ObjectType.ANALOG_VALUE, 4)
+    objects = native.PropertyValue.list([native.PropertyValue.object_identifier(identifier)])
+    properties = native.PropertyValue.list([native.PropertyValue.enumerated(85)])
+    assert serial.SerialAdapter._normalise(objects, "object-list") == [("analog-value", 4)]
+    assert serial.SerialAdapter._normalise(properties, "property-list") == ("present-value",)
+
+
 def test_unused_bacnet_ip_context_releases_udp_port():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as holder:
         holder.bind(("127.0.0.1", 0))

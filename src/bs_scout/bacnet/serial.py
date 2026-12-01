@@ -98,22 +98,33 @@ class SerialAdapter(ObjectReader):
 
     async def discover(self, publish):
         config = self.connection
-        devices = []
+        limits = {"low_limit": config.low, "high_limit": config.high} if (config.low, config.high) != (0, 4194302) else {}
+        devices = {}
         async with self.client() as client:
-            sightings = await client.discover(timeout_ms=5000, low_limit=config.low, high_limit=config.high)
-            for sighting in sightings:
-                if len(sighting.mac_address) != 1:
-                    continue
-                mac = sighting.mac_address[0]
-                if not config.first_station <= mac <= config.last_station:
-                    continue
-                instance = sighting.object_identifier.instance
-                device = Device(instance, f"Device {instance}", (), str(mac), datetime.now(UTC).isoformat(timespec="seconds"))
-                publish(device)
-                device = await self.device_metadata(client, device)
-                devices.append(device)
-                publish(device)
-        return tuple(devices)
+            # Retry on the same connection so a station still joining the token ring
+            # gets another Who-Is after the first response window.
+            for _ in range(2):
+                sightings = await client.discover(timeout_ms=5000, **limits)
+                for sighting in sightings:
+                    if len(sighting.mac_address) != 1:
+                        continue
+                    mac = sighting.mac_address[0]
+                    instance = sighting.object_identifier.instance
+                    if (mac == config.mac or not config.first_station <= mac <= config.last_station
+                            or not config.low <= instance <= config.high):
+                        continue
+                    key = instance, mac
+                    if key not in devices:
+                        device = Device(instance, f"Device {instance}", (), str(mac),
+                                        datetime.now(UTC).isoformat(timespec="seconds"))
+                        devices[key] = device
+                        publish(device)
+                if devices:
+                    break
+            for key, device in devices.items():
+                devices[key] = await self.device_metadata(client, device)
+                publish(devices[key])
+        return tuple(devices.values())
 
     @classmethod
     async def _read(cls, client, device, object_id, prop, index=None):
@@ -133,9 +144,9 @@ class SerialAdapter(ObjectReader):
 
             if index is not None:
                 return object_pair(value)
-            return [object_pair(entry.value) for entry in value]
+            return [object_pair(getattr(entry, "value", entry)) for entry in value]
         if prop == "property-list":
-            return tuple(str(PropertyIdentifier(item.value)) for item in value)
+            return tuple(str(PropertyIdentifier(getattr(item, "value", item))) for item in value)
         if prop in {"state-text", "alarm-values", "fault-values"}:
             if not isinstance(value, (list, tuple)):
                 return None

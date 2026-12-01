@@ -1527,7 +1527,11 @@ class ExplorerWindow(QMainWindow):
             job.outcome = (result,)
         elif job.kind == "discover":
             self.filter_tree()
-            self.scan_status.setText(f"Discovery complete. {len(result)} devices responded.")
+            if not result and isinstance(self.live, SerialAdapter):
+                baud = self.live.connection.baud
+                self.scan_status.setText(f"No MS/TP devices replied at {baud:,} baud. Check the baud rate, PC MAC and filters.")
+            else:
+                self.scan_status.setText(f"Discovery complete. {len(result)} devices responded.")
         elif job.kind == "refresh":
             devices, complete = result
             config = self.live.connection
