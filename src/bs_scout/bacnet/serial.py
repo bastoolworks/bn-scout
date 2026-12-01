@@ -112,12 +112,16 @@ class SerialAdapter(ObjectReader):
         limits = {"low_limit": config.low, "high_limit": config.high} if (config.low, config.high) != (0, 4194302) else {}
         devices = {}
         async with self.client() as client:
-            # Retry on the same connection so a station still joining the token ring
-            # gets another Who-Is after the first response window.
-            for _ in range(2):
+            # Keep the same station in the token ring between passes. One early
+            # reply is not enough to tell whether other stations have replied.
+            for attempt in range(3):
+                previous_count = len(devices)
                 sightings = await client.discover(timeout_ms=5000, **limits)
                 for sighting in sightings:
-                    if len(sighting.mac_address) != 1:
+                    # The stack broadcasts Who-Is globally. A routed I-Am carries
+                    # the forwarding router's MAC and cannot be addressed by it.
+                    if (sighting.source_network is not None or sighting.source_address is not None
+                            or len(sighting.mac_address) != 1):
                         continue
                     mac = sighting.mac_address[0]
                     instance = sighting.object_identifier.instance
@@ -130,7 +134,7 @@ class SerialAdapter(ObjectReader):
                                         datetime.now(UTC).isoformat(timespec="seconds"))
                         devices[key] = device
                         publish(device)
-                if devices:
+                if attempt > 0 and devices and len(devices) == previous_count:
                     break
             for key, device in devices.items():
                 devices[key] = await self.device_metadata(client, device)

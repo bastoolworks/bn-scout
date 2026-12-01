@@ -582,7 +582,8 @@ def test_serial_open_retries_transient_busy(monkeypatch):
     assert count == 2
 
 
-def test_serial_discovery_retries_on_same_link_and_applies_both_filters(monkeypatch):
+@pytest.mark.parametrize("first_pass_has_local_reply", [False, True])
+def test_serial_discovery_combines_passes_and_ignores_routed_replies(monkeypatch, first_pass_has_local_reply):
     from types import SimpleNamespace
     from bs_scout.bacnet import serial
 
@@ -590,15 +591,22 @@ def test_serial_discovery_retries_on_same_link_and_applies_both_filters(monkeypa
     opened = []
     progress = []
 
-    def sighting(instance, mac):
-        return SimpleNamespace(object_identifier=SimpleNamespace(instance=instance), mac_address=bytes([mac]))
+    def sighting(instance, mac, *, network=None, address=None):
+        return SimpleNamespace(object_identifier=SimpleNamespace(instance=instance), mac_address=bytes([mac]),
+                               source_network=network, source_address=address)
 
     class Client:
         async def discover(self, **options):
             calls.append(options)
             if len(calls) == 1:
-                return [sighting(42, 1), sighting(79, 21)]
-            return [sighting(42, 21), sighting(42, 21), sighting(43, 22), sighting(42, 77)]
+                replies = [sighting(42, 1), sighting(79, 21),
+                           sighting(43, 5, network=10, address=b"\xc0\x00\x02\x09\xba\xc0")]
+                if first_pass_has_local_reply:
+                    replies.append(sighting(42, 21))
+                return replies
+            if len(calls) == 2:
+                return [sighting(42, 21), sighting(43, 5), sighting(42, 77)]
+            return [sighting(43, 5)]
 
     @asynccontextmanager
     async def fixture(**options):
@@ -621,8 +629,8 @@ def test_serial_discovery_retries_on_same_link_and_applies_both_filters(monkeypa
     details = []
     devices = asyncio.run(Adapter(config).discover(progress.append, publish_properties=details.append))
     assert len(opened) == 1
-    assert calls == [{"timeout_ms": 5000, "low_limit": 42, "high_limit": 43}] * 2
-    assert [(device.name, device.address) for device in devices] == [("Fixture 42", "21"), ("Fixture 43", "22")]
+    assert calls == [{"timeout_ms": 5000, "low_limit": 42, "high_limit": 43}] * 3
+    assert [(device.name, device.address) for device in devices] == [("Fixture 42", "21"), ("Fixture 43", "5")]
     assert [(item.device, item.properties[0].value) for item in details] == [
         (device, device.name) for device in devices
     ]
