@@ -107,7 +107,7 @@ class SerialAdapter(ObjectReader):
                     await asyncio.sleep(0.2)
             yield client
 
-    async def discover(self, publish):
+    async def discover(self, publish, *, publish_properties=None):
         config = self.connection
         limits = {"low_limit": config.low, "high_limit": config.high} if (config.low, config.high) != (0, 4194302) else {}
         devices = {}
@@ -135,6 +135,8 @@ class SerialAdapter(ObjectReader):
             for key, device in devices.items():
                 devices[key] = await self.device_metadata(client, device)
                 publish(devices[key])
+            if publish_properties is not None:
+                await self.read_discovered_device_properties(client, devices.values(), publish_properties)
         return tuple(devices.values())
 
     @classmethod

@@ -131,9 +131,17 @@ def test_router_branch_opens_and_downstream_device_expands_lazily():
         router = window.add_device(Device(112, "Router", (), "192.0.2.9", point_count=0))
         assert window.tree.topLevelItemCount() == 1
         assert station.parent() is router
-        assert device_details(window.device_for(station)) == ("Instance 42", "Network 20", "MAC 21", "1 point")
+        assert device_details(window.device_for(station)) == (
+            "Instance 42", "Network 20", "MAC 21", "1 point · 0 devices",
+        )
         assert window.device_for(station).instance == 42
         assert not router.isExpanded()
+        assert router.toolTip(0).splitlines()[-1] == "0 points · 1 device"
+        other = Device(43, "Second AHU", (), "20:22@192.0.2.9", point_count=0)
+        window.add_device(other)
+        assert router.data(0, Qt.ItemDataRole.AccessibleDescriptionRole).splitlines()[-1] == "0 points · 2 devices"
+        window.remove_devices({(other.instance, other.address)})
+        assert router.toolTip(0).splitlines()[-1] == "0 points · 1 device"
         rect = window.tree.visualItemRect(router)
         QTest.mouseClick(window.tree.viewport(), Qt.MouseButton.LeftButton,
                          pos=QPoint(rect.left() - window.tree.indentation() // 2, rect.center().y()))
@@ -145,17 +153,20 @@ def test_router_branch_opens_and_downstream_device_expands_lazily():
         wait_for(lambda: window.job is None)
         assert len(window.points_for(station)) == 1
         assert not window.points_for(router)
+        assert station.toolTip(0).splitlines()[-1] == "1 point · 0 devices"
         assert window.device_for(station.child(0)).instance == 42
         QTest.mouseDClick(window.tree.viewport(), Qt.MouseButton.LeftButton,
                           pos=window.tree.visualItemRect(station).center())
         assert not station.isExpanded()
+        window.remove_devices({(42, "20:21@192.0.2.9")})
+        assert router.toolTip(0).splitlines()[-1] == "0 points · 0 devices"
     finally:
         window.dirty = False
         window.close()
         app.processEvents()
 
 
-def test_connection_defaults_survive_a_restart_per_transport(tmp_path):
+def test_connection_defaults_survive_a_restart_per_transport(tmp_path, monkeypatch):
     from ipaddress import IPv4Address, IPv4Interface
 
     from PySide6.QtCore import QSettings, Qt
@@ -163,8 +174,10 @@ def test_connection_defaults_survive_a_restart_per_transport(tmp_path):
 
     from bs_scout.bacnet.ip import IPConnection
     from bs_scout.bacnet.serial import SerialConnection
+    from bs_scout.ui import connection as connection_ui
     from bs_scout.ui.connection import IPDialog, SerialDialog
 
+    monkeypatch.setattr(connection_ui, "serial_ports", lambda: ["COM6"])
     app = QApplication.instance() or QApplication([])
     filename = str(tmp_path / "bs-scout.ini")
 
@@ -184,7 +197,7 @@ def test_connection_defaults_survive_a_restart_per_transport(tmp_path):
         def __init__(self, connection):
             self.connection = connection
 
-        async def discover(self, _publish):
+        async def discover(self, _publish, *, publish_properties=None):
             discoveries.append(self.connection)
             return ()
 
@@ -192,10 +205,12 @@ def test_connection_defaults_survive_a_restart_per_transport(tmp_path):
     ip = IPConnection(IPv4Interface("192.0.2.2/24"), 47809, IPv4Address("192.0.2.1"), 30, 500)
     serial = SerialConnection("COM6", 19200, 20, 60, 500, 750, 10, 30)
     try:
-        for dialog_type in (IPDialog, SerialDialog):
-            dialog = dialog_type(window)
+        serial_dialog = SerialDialog(window)
+        for dialog in (IPDialog(window), serial_dialog):
             assert dialog.windowFlags() & Qt.WindowType.WindowCloseButtonHint
             assert [button.text() for button in dialog.findChild(QDialogButtonBox).buttons()] == ["Connect"]
+        serial_dialog.accept_connection()
+        assert serial_dialog.connection.mac == 0
         connection = ip
         window.connect_live(AcceptedDialog, DiscoveryAdapter, "ip")
         wait_for(lambda: window.job is None)
@@ -212,6 +227,9 @@ def test_connection_defaults_survive_a_restart_per_transport(tmp_path):
         assert reopened.live is None
         assert reopened.connection_defaults("ip") == ip
         assert reopened.connection_defaults("serial") == serial
+        dialog = SerialDialog(reopened, reopened.connection_defaults("serial"))
+        dialog.accept_connection()
+        assert dialog.connection == serial
         reopened.saved_connection = IPConnection(IPv4Interface("198.51.100.2/24"), 47808)
         assert reopened.connection_defaults("ip") == reopened.saved_connection
         assert reopened.connection_defaults("serial") == serial
@@ -304,7 +322,7 @@ def test_discovery_progress_stays_under_toolbar_when_selection_changes():
     class DiscoveryFixture:
         label = "BACnet/IP"
 
-        async def discover(self, publish):
+        async def discover(self, publish, *, publish_properties=None):
             device = Device(42, "Fixture controller", (), "192.0.2.5")
             publish(device)
             while not finish.is_set():

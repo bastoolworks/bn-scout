@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from bs_scout.bacnet.ip import IPAdapter
+from bs_scout.bacnet.reader import DeviceProperties
 from bs_scout.bacnet.serial import SerialAdapter
 from bs_scout.changes import Target, command_priority_values, parse_device_instance, write_selected, write_value
 from bs_scout.explorer import BINARY_OBJECT_TYPES, DemoAdapter, Device, Point, Property, binary_state_labels
@@ -23,7 +24,7 @@ from bs_scout.project import Project, connection_data, connection_from_data, loa
 from bs_scout.ui.change_tools import ChangeTools
 from bs_scout.ui.connection import IPDialog, SerialDialog
 from bs_scout.ui.details_table import DetailsTable
-from bs_scout.ui.device_tree import TREE_ITEM_PADDING, DeviceDelegate, DeviceTree, device_details, routing
+from bs_scout.ui.device_tree import DOWNSTREAM_COUNT_ROLE, TREE_ITEM_PADDING, DeviceDelegate, DeviceTree, device_details, routing
 from bs_scout.ui.multi_selection import common_entries, selected_value
 from bs_scout.ui.operation import Operation
 from bs_scout.ui.priority_dialog import PriorityDialog
@@ -491,7 +492,7 @@ class ExplorerWindow(QMainWindow):
         adapter = self.live
 
         async def refresh(publish):
-            devices = await adapter.discover(lambda device: publish(("device", device)))
+            devices = await adapter.discover(lambda device: publish(("device", device)), publish_properties=publish)
             publish(("scanning",))
             complete = await adapter.scan_device_inventories(devices, publish)
             return devices, complete
@@ -524,13 +525,18 @@ class ExplorerWindow(QMainWindow):
     def set_device_metadata(item, device):
         item.setData(0, Qt.ItemDataRole.UserRole, device)
         item.setText(0, device.name)
-        details = "\n".join(device_details(device))
-        item.setToolTip(0, details)
-        item.setData(0, Qt.ItemDataRole.AccessibleDescriptionRole, details)
+        ExplorerWindow.update_device_description(item)
         item.setChildIndicatorPolicy(
             QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator if device.point_count != 0
             else QTreeWidgetItem.ChildIndicatorPolicy.DontShowIndicatorWhenChildless
         )
+
+    @staticmethod
+    def update_device_description(item):
+        device = ExplorerWindow.device_for(item)
+        details = "\n".join(device_details(device, item.data(0, DOWNSTREAM_COUNT_ROLE) or 0))
+        item.setToolTip(0, details)
+        item.setData(0, Qt.ItemDataRole.AccessibleDescriptionRole, details)
 
     def add_device(self, device, status="Online"):
         key = (device.instance, device.address)
@@ -554,6 +560,7 @@ class ExplorerWindow(QMainWindow):
 
     def arrange_devices(self):
         local = {}
+        downstream_counts = dict.fromkeys(self.devices.values(), 0)
         for item in self.devices.values():
             _, address, router = routing(self.device_for(item))
             if "." in address and not router:
@@ -561,6 +568,8 @@ class ExplorerWindow(QMainWindow):
         for item in self.devices.values():
             _, _, router = routing(self.device_for(item))
             parent = local.get(router)
+            if parent is not None:
+                downstream_counts[parent] += 1
             if item.parent() is parent:
                 continue
             expanded = item.isExpanded()
@@ -576,6 +585,10 @@ class ExplorerWindow(QMainWindow):
                 self.tree.setCurrentItem(current, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
             for entry in selected:
                 entry.setSelected(True)
+        for item, count in downstream_counts.items():
+            if count != (item.data(0, DOWNSTREAM_COUNT_ROLE) or 0):
+                item.setData(0, DOWNSTREAM_COUNT_ROLE, count)
+                self.update_device_description(item)
 
     def detach_device(self, item):
         parent = item.parent()
@@ -718,7 +731,10 @@ class ExplorerWindow(QMainWindow):
                 self.status.clear()
             if self.job is not None and self.job.kind in SELECTION_READS:
                 self.invalidate_read()
-            self.pending_property_read = current is not None and callable(getattr(self.live, "read_properties", None))
+            self.pending_property_read = (
+                current is not None and callable(getattr(self.live, "read_properties", None))
+                and (self.point_for(current) is not None or not self.device_object(current).properties)
+            )
         self.details.setRowCount(0)
         if current is not None:
             self.details_heading.setText(current.text(0))
@@ -1198,7 +1214,8 @@ class ExplorerWindow(QMainWindow):
         query = self.tree_filter.text().strip().casefold()
         def visit(root, ancestor_matches=False):
             device = self.device_for(root)
-            matches = ancestor_matches or query in " ".join((device.name, *device_details(device))).casefold()
+            details = device_details(device, root.data(0, DOWNSTREAM_COUNT_ROLE) or 0)
+            matches = ancestor_matches or query in " ".join((device.name, *details)).casefold()
             descendant_matches = False
             for index in range(root.childCount()):
                 child = root.child(index)
@@ -1311,7 +1328,7 @@ class ExplorerWindow(QMainWindow):
             previous = [self.device_for(root) for root in self.devices.values()]
 
             async def discover_and_check(publish):
-                devices = await adapter.discover(publish)
+                devices = await adapter.discover(publish, publish_properties=publish)
                 keys = {(device.instance, device.address) for device in devices}
                 missing = [device for device in previous if (device.instance, device.address) not in keys]
                 if devices and missing:
@@ -1322,7 +1339,7 @@ class ExplorerWindow(QMainWindow):
                         publish((device, "Unknown"))
                 return devices
 
-            self.start_operation("discover", discover_and_check, "Discovering BACnet devices…", timeout=40)
+            self.start_operation("discover", discover_and_check, "Discovering BACnet devices…", timeout=180)
 
     def update_selection(self):
         if self.multi_items or self.selected_point() is not None:
@@ -1469,6 +1486,14 @@ class ExplorerWindow(QMainWindow):
             return
         if job.on_progress is not None:
             job.on_progress(result)
+        elif isinstance(result, DeviceProperties):
+            device = result.device
+            root = self.devices[(device.instance, device.address)]
+            self.cache_point_properties(device, self.device_object(root), result.properties)
+            if self.tree.currentItem() is root and not self.multi_items:
+                self.pending_property_read = False
+                self.selection_changed(root, None, auto_read=False)
+            self.scan_status.setText(f"Reading device properties… {len(job.scan_items)} devices found.")
         elif job.kind == "discover":
             if isinstance(result, tuple):
                 self.add_device(*result)

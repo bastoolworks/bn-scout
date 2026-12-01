@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from bacpypes3.primitivedata import Double, Real
 
 from bs_scout.changes import MissingProperty, Rejected
-from bs_scout.explorer import BINARY_OBJECT_TYPES, ObjectIdentifier, Point, Property, binary_state_labels, state_label
+from bs_scout.explorer import BINARY_OBJECT_TYPES, Device, ObjectIdentifier, Point, Property, binary_state_labels, state_label
 
 
 BINARY_TEXT_PROPERTIES = ("inactive-text", "active-text")
@@ -28,6 +28,12 @@ class PointScan:
     @property
     def complete(self):
         return len(self.points) == self.expected
+
+
+@dataclass(frozen=True)
+class DeviceProperties:
+    device: Device
+    properties: tuple[Property, ...]
 
 
 class ObjectReader:
@@ -92,9 +98,24 @@ class ObjectReader:
         identifier = f"device,{device.instance}"
         name = await self._read(client, device, identifier, "object-name")
         count = await self._read(client, device, identifier, "object-list", 0)
+        if not name:
+            # A device can answer discovery before it responds to confirmed reads.
+            name = await self._read(client, device, identifier, "object-name")
         # The standard Object_List includes the Device object itself.
         return replace(device, name=str(name or device.name),
                        point_count=max(0, int(count) - 1) if isinstance(count, int) else None)
+
+    async def read_discovered_device_properties(self, client, devices, publish):
+        async def read(device):
+            point = Point(device.object_identifier, device.name, "")
+            try:
+                properties = await self.read_properties(device, point, client=client)
+            except (OSError, ValueError):
+                # A device can answer discovery while its Device properties remain unavailable.
+                return
+            publish(DeviceProperties(device, properties))
+
+        await self.read_across_links(devices, read)
 
     async def scan_points(self, device, publish, *, report_progress=None, client=None):
         async with (self.client() if client is None else nullcontext(client)) as client:
@@ -137,16 +158,24 @@ class ObjectReader:
                 )
                 unnamed.clear()
 
-            objects = await self._read(client, device, object_id, "object-list")
+            # A transient missed reply can affect both reads at the start of a scan.
+            # Retry once with live reads so a cached discovery count cannot complete an inventory.
+            for _ in range(2):
+                objects = await self._read(client, device, object_id, "object-list")
+                if objects is not None:
+                    break
+                count = await self._read(client, device, object_id, "object-list", 0)
+                if count is not None:
+                    break
+            else:
+                raise TimeoutError("The device did not return its object list.")
+
             if objects is not None:
                 expected = len(objects)
                 advance(0)
                 for identifier in objects:
                     add(identifier)
             else:
-                count = await self._read(client, device, object_id, "object-list", 0)
-                if count is None:
-                    raise TimeoutError("The device did not return its object list.")
                 expected = int(count)
                 advance(0)
                 for index in range(1, expected + 1):
