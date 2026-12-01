@@ -582,7 +582,8 @@ def test_serial_open_retries_transient_busy(monkeypatch):
     assert count == 2
 
 
-def test_serial_discovery_retries_on_same_link_and_applies_both_filters(monkeypatch):
+@pytest.mark.parametrize("first_pass_has_local_reply", [False, True])
+def test_serial_discovery_combines_passes_and_ignores_routed_replies(monkeypatch, first_pass_has_local_reply):
     from types import SimpleNamespace
     from bs_scout.bacnet import serial
 
@@ -590,15 +591,22 @@ def test_serial_discovery_retries_on_same_link_and_applies_both_filters(monkeypa
     opened = []
     progress = []
 
-    def sighting(instance, mac):
-        return SimpleNamespace(object_identifier=SimpleNamespace(instance=instance), mac_address=bytes([mac]))
+    def sighting(instance, mac, *, network=None, address=None):
+        return SimpleNamespace(object_identifier=SimpleNamespace(instance=instance), mac_address=bytes([mac]),
+                               source_network=network, source_address=address)
 
     class Client:
         async def discover(self, **options):
             calls.append(options)
             if len(calls) == 1:
-                return [sighting(42, 1), sighting(79, 21)]
-            return [sighting(42, 21), sighting(42, 21), sighting(43, 22), sighting(42, 77)]
+                replies = [sighting(42, 1), sighting(79, 21),
+                           sighting(43, 5, network=10, address=b"\xc0\x00\x02\x09\xba\xc0")]
+                if first_pass_has_local_reply:
+                    replies.append(sighting(42, 21))
+                return replies
+            if len(calls) == 2:
+                return [sighting(42, 21), sighting(43, 5), sighting(42, 77)]
+            return [sighting(43, 5)]
 
     @asynccontextmanager
     async def fixture(**options):
@@ -621,11 +629,113 @@ def test_serial_discovery_retries_on_same_link_and_applies_both_filters(monkeypa
     details = []
     devices = asyncio.run(Adapter(config).discover(progress.append, publish_properties=details.append))
     assert len(opened) == 1
-    assert calls == [{"timeout_ms": 5000, "low_limit": 42, "high_limit": 43}] * 2
-    assert [(device.name, device.address) for device in devices] == [("Fixture 42", "21"), ("Fixture 43", "22")]
+    assert calls == [{"timeout_ms": 5000, "low_limit": 42, "high_limit": 43}] * 3
+    assert [(device.name, device.address) for device in devices] == [("Fixture 42", "21"), ("Fixture 43", "5")]
     assert [(item.device, item.properties[0].value) for item in details] == [
         (device, device.name) for device in devices
     ]
+
+
+def test_serial_discovery_verifies_a_router_that_announces_itself_with_a_network_source(monkeypatch):
+    from types import SimpleNamespace
+    from bs_scout.bacnet import serial
+
+    def response(instance, mac, network=None):
+        identifier = serial.native.ObjectIdentifier(serial.native.ObjectType.DEVICE, instance)
+        return SimpleNamespace(object_identifier=identifier, mac_address=bytes([mac]), source_network=network,
+                               source_address=b"\xc0\x00\x02\x09\xba\xc0" if network else None,
+                               seconds_since_seen=0)
+
+    router = response(112, 5, 1)
+    routed_peer = response(999001, 5, 222)
+    local = response(153020, 21)
+    calls = []
+
+    class Client:
+        async def discover(self, **_limits):
+            return [local, routed_peer, router]
+
+        async def who_is_directed(self, address, **_limits):
+            calls.append(("directed", address))
+
+        async def discovered_devices(self):
+            # A late forwarded reply must fail the local identity check.
+            return [routed_peer, router]
+
+    async def no_wait(_seconds):
+        pass
+
+    monkeypatch.setattr(serial.asyncio, "sleep", no_wait)
+
+    class Adapter(serial.SerialAdapter):
+        @asynccontextmanager
+        async def client(self):
+            yield Client()
+
+        async def _read(self, client, device, object_id, prop, index=None):
+            calls.append((device.address, object_id, prop))
+            return router.object_identifier
+
+        async def device_metadata(self, _client, device):
+            return device
+
+    progress = []
+    devices = asyncio.run(Adapter(serial.SerialConnection("fixture", 19200, 0)).discover(progress.append))
+    assert [(device.instance, device.address) for device in devices] == [
+        (153020, "21"), (112, "5"), (999001, "222:0xc0000209bac0@5"),
+    ]
+    assert all(device.address != "5" for device in progress if device.instance == 999001)
+    assert calls == [("directed", "5"),
+                     ("5", "device,999001", "object-identifier"), ("5", "device,112", "object-identifier")]
+
+
+@pytest.mark.parametrize("route_matches", [True, False])
+def test_serial_routed_requests_verify_the_discovered_route_before_dispatching(route_matches):
+    from types import SimpleNamespace
+    from bs_scout.bacnet import serial
+
+    gateway = Device(42, "Gateway", (), "222:0xc00002f1bac0@5")
+    calls = []
+
+    class Client:
+        binding = None
+
+        async def get_device(self, _instance):
+            return self.binding
+
+        async def discover(self, **limits):
+            calls.append(("discover", limits))
+            self.binding = SimpleNamespace(mac_address=b"\x05" if route_matches else b"\x06",
+                                           source_network=222, source_address=b"\xc0\x00\x02\xf1\xba\xc0")
+
+        async def read_property_from_device(self, instance, *args):
+            calls.append(("read", instance))
+            return serial.native.PropertyValue.character_string("Gateway")
+
+        async def read_property_multiple_from_device(self, instance, _specs):
+            calls.append(("bulk", instance))
+            return []
+
+        async def write_property_to_device(self, instance, *args, **kwargs):
+            calls.append(("write", instance))
+
+    async def trial():
+        adapter = serial.SerialAdapter(serial.SerialConnection("fixture", 19200, 0))
+        client = Client()
+        target = Target(gateway, Point(gateway.object_identifier, gateway.name, ""), "object-name")
+        value = await adapter._read(client, gateway, "device,42", "object-name")
+        if route_matches:
+            assert value == "Gateway"
+            assert await adapter._multiple(client, gateway, "device,42", ("object-name",)) == {}
+            await adapter.write_setting(client, target, Setting("New label", "character_string"))
+        else:
+            assert value is None
+            with pytest.raises(TimeoutError, match="confirm the route"):
+                await adapter.write_setting(client, target, Setting("New label", "character_string"))
+
+    asyncio.run(trial())
+    discover = ("discover", {"timeout_ms": 5000, "low_limit": 42, "high_limit": 42})
+    assert calls == ([discover, ("read", 42), ("bulk", 42), ("write", 42)] if route_matches else [discover] * 4)
 
 
 def test_serial_normalises_native_object_list_and_property_list():

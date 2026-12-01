@@ -1,5 +1,7 @@
 """Device row metadata and branch controls for the BACnet tree."""
 
+from ipaddress import IPv4Address
+
 from PySide6.QtCore import QEvent, QRect, QSize, Qt
 from PySide6.QtGui import QFont, QFontMetrics, QPalette
 from PySide6.QtWidgets import QHeaderView, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTreeWidget
@@ -19,9 +21,24 @@ def routing(device):
     return "0", station, ""
 
 
+def station_details(address):
+    if address.startswith("0x"):
+        try:
+            payload = bytes.fromhex(address[2:])
+        except ValueError:
+            return "BACnet", address
+        if len(payload) == 1:
+            return "MAC", str(payload[0])
+        if len(payload) == 6 and payload[4:] == b"\xba\xc0":
+            return "IP", str(IPv4Address(payload[:4]))
+        return "BACnet", address
+    return ("IP" if "." in address else "MAC"), address
+
+
 def device_details(device, downstream_count=0):
     network, address, _ = routing(device)
-    address_line = f"{'IP' if '.' in address else 'MAC'} {address}" if address else "Offline demo"
+    kind, station = station_details(address)
+    address_line = f"{kind} {station}" if station else "Offline demo"
     count = device.point_count
     if count is None and device.points:
         count = sum(point.identifier != device.object_identifier for point in device.points)

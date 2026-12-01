@@ -24,7 +24,9 @@ from bs_scout.project import Project, connection_data, connection_from_data, loa
 from bs_scout.ui.change_tools import ChangeTools
 from bs_scout.ui.connection import IPDialog, SerialDialog
 from bs_scout.ui.details_table import DetailsTable
-from bs_scout.ui.device_tree import DOWNSTREAM_COUNT_ROLE, TREE_ITEM_PADDING, DeviceDelegate, DeviceTree, device_details, routing
+from bs_scout.ui.device_tree import (
+    DOWNSTREAM_COUNT_ROLE, TREE_ITEM_PADDING, DeviceDelegate, DeviceTree, device_details, routing, station_details,
+)
 from bs_scout.ui.multi_selection import common_entries, selected_value
 from bs_scout.ui.operation import Operation
 from bs_scout.ui.priority_dialog import PriorityDialog
@@ -563,7 +565,7 @@ class ExplorerWindow(QMainWindow):
         downstream_counts = dict.fromkeys(self.devices.values(), 0)
         for item in self.devices.values():
             _, address, router = routing(self.device_for(item))
-            if "." in address and not router:
+            if address and not router:
                 local[address] = item
         for item in self.devices.values():
             _, _, router = routing(self.device_for(item))
@@ -580,6 +582,9 @@ class ExplorerWindow(QMainWindow):
                 self.tree.addTopLevelItem(item)
             else:
                 parent.addChild(item)
+                if router.isdecimal():
+                    with QSignalBlocker(self.tree):
+                        parent.setExpanded(True)
             item.setExpanded(expanded)
             if current is not None:
                 self.tree.setCurrentItem(current, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
@@ -746,16 +751,17 @@ class ExplorerWindow(QMainWindow):
                     instance = Property("Device instance", device.instance, identifier="object-identifier")
                     self.add_property(device, device_point, instance, label="Device instance", overview=False)
                     network, station, router = routing(device)
-                    ip_station = "." in station
                     self.add_row("Network", network, "")
-                    if ip_station:
-                        self.add_row("IP address", station.partition(":")[0], "")
-                    elif station:
-                        self.add_row("MAC address", station, "")
+                    if station:
+                        kind, address = station_details(station)
+                        self.add_row(f"{kind} address", address.partition(":")[0] if kind == "IP" else address, "")
                     if router:
-                        self.add_row("Router IP address", router.partition(":")[0], "")
+                        if router.isdecimal():
+                            self.add_row("Router MAC address", router, "")
+                        else:
+                            self.add_row("Router IP address", router.partition(":")[0], "")
                         self.details.item(self.details.rowCount() - 1, 1).setToolTip(
-                            "BACnet/IP router used to reach this device."
+                            "BACnet router used to reach this device."
                         )
                     if device.last_seen:
                         self.add_row("Last seen", device.last_seen, "")

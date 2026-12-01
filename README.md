@@ -44,6 +44,7 @@ The demo uses synthetic data and requires no BACnet hardware. Run `python -m bs_
 - **BACnet/IP** — Choose **Connect → BACnet/IP** and select the local IPv4 interface. Use UDP port `47808` unless the network uses a different one. Enter a router address to focus discovery on that router and its advertised networks.
 - **Direct MS/TP** — Choose **Connect → Direct MS/TP**, select the USB RS-485 adapter’s serial port, match the trunk baud rate and use a free client MAC within the trunk’s Max Master setting.
   The PC MAC defaults to 0 for a new connection. If station 0 is occupied, choose another free MAC.
+  Devices reached through a discovered router appear beneath it.
 
 **Connect** starts discovery. Expand a device to load its points or select **Update** to reread the current selection. Double-click a point name to open its properties. Use the eye icon to inspect differing values in a multi-selection. For a commandable value, open **…** to inspect the priority array and choose a slot. The default write priority is 16.
 
