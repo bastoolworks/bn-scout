@@ -4,10 +4,10 @@ BS-Scout (Building Systems Scout) is a local desktop tool for exploring BACnet n
 
 ## Downloads
 
-Current preview · `v0.1.0-preview.2`
+Current preview · `v0.1.0-preview.3`
 
-- [Download macOS (Apple Silicon)](https://github.com/bastoolworks/bs-scout/releases/download/v0.1.0-preview.2/BS-Scout-v0.1.0-preview.2-macos-arm64.zip)
-- [Download Windows (x64)](https://github.com/bastoolworks/bs-scout/releases/download/v0.1.0-preview.2/BS-Scout-v0.1.0-preview.2-windows-x64.zip)
+- [Download macOS (Apple Silicon)](https://github.com/bastoolworks/bs-scout/releases/download/v0.1.0-preview.3/BS-Scout-v0.1.0-preview.3-macos-arm64.zip)
+- [Download Windows (x64)](https://github.com/bastoolworks/bs-scout/releases/download/v0.1.0-preview.3/BS-Scout-v0.1.0-preview.3-windows-x64.zip)
 
 [View all releases](https://github.com/bastoolworks/bs-scout/releases)
 
@@ -76,7 +76,7 @@ Keep private product specifications outside the checkout. Use the ignored `local
 From an authenticated GitHub CLI session with repository write access, run the workflow on `main` with a new preview tag.
 
 ```sh
-gh workflow run desktop-release.yml --repo bastoolworks/bs-scout --ref main -f tag=v0.1.0-preview.3
+gh workflow run desktop-release.yml --repo bastoolworks/bs-scout --ref main -f tag=v0.1.0-preview.4
 ```
 
 The same command works from an SSH terminal with `gh` installed and authenticated. Pushes do not trigger a release. The workflow tests and builds on Windows x64 and Apple Silicon macOS, launches the extracted packages in offline demo mode, then attaches the ZIPs and SHA-256 checksums to a [GitHub prerelease](https://github.com/bastoolworks/bs-scout/releases). Use a new tag for each preview. Check the release notes for signing status and hardware coverage.
