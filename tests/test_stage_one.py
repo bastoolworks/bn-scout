@@ -636,6 +636,59 @@ def test_serial_discovery_combines_passes_and_ignores_routed_replies(monkeypatch
     ]
 
 
+def test_serial_discovery_verifies_a_router_that_announces_itself_with_a_network_source(monkeypatch):
+    from types import SimpleNamespace
+    from bs_scout.bacnet import serial
+
+    def response(instance, mac, network=None):
+        identifier = serial.native.ObjectIdentifier(serial.native.ObjectType.DEVICE, instance)
+        return SimpleNamespace(object_identifier=identifier, mac_address=bytes([mac]), source_network=network,
+                               source_address=b"\xc0\x00\x02\x09\xba\xc0" if network else None)
+
+    router = response(112, 5, 1)
+    routed_peer = response(999001, 5, 222)
+    local = response(153020, 21)
+    calls = []
+
+    class Client:
+        async def discover(self, **_limits):
+            return [local, routed_peer, router]
+
+        async def clear_devices(self):
+            calls.append("clear")
+
+        async def who_is_directed(self, address, **_limits):
+            calls.append(("directed", address))
+
+        async def discovered_devices(self):
+            # A late forwarded reply must fail the local identity check.
+            return [routed_peer, router]
+
+    async def no_wait(_seconds):
+        pass
+
+    monkeypatch.setattr(serial.asyncio, "sleep", no_wait)
+
+    class Adapter(serial.SerialAdapter):
+        @asynccontextmanager
+        async def client(self):
+            yield Client()
+
+        async def _read(self, client, device, object_id, prop, index=None):
+            calls.append((device.address, object_id, prop))
+            return router.object_identifier
+
+        async def device_metadata(self, _client, device):
+            return device
+
+    progress = []
+    devices = asyncio.run(Adapter(serial.SerialConnection("fixture", 19200, 0)).discover(progress.append))
+    assert [(device.instance, device.address) for device in devices] == [(153020, "21"), (112, "5")]
+    assert all(device.instance != 999001 for device in progress)
+    assert calls == ["clear", ("directed", "5"),
+                     ("5", "device,999001", "object-identifier"), ("5", "device,112", "object-identifier")]
+
+
 def test_serial_normalises_native_object_list_and_property_list():
     from bs_scout.bacnet import serial
 

@@ -111,6 +111,16 @@ class SerialAdapter(ObjectReader):
         config = self.connection
         limits = {"low_limit": config.low, "high_limit": config.high} if (config.low, config.high) != (0, 4194302) else {}
         devices = {}
+        forwarding_stations = set()
+
+        def add(instance, mac):
+            key = instance, mac
+            if key not in devices:
+                device = Device(instance, f"Device {instance}", (), str(mac),
+                                datetime.now(UTC).isoformat(timespec="seconds"))
+                devices[key] = device
+                publish(device)
+
         async with self.client() as client:
             # Keep the same station in the token ring between passes. One early
             # reply is not enough to tell whether other stations have replied.
@@ -118,30 +128,54 @@ class SerialAdapter(ObjectReader):
                 previous_count = len(devices)
                 sightings = await client.discover(timeout_ms=5000, **limits)
                 for sighting in sightings:
-                    # The stack broadcasts Who-Is globally. A routed I-Am carries
-                    # the forwarding router's MAC and cannot be addressed by it.
-                    if (sighting.source_network is not None or sighting.source_address is not None
-                            or len(sighting.mac_address) != 1):
+                    if len(sighting.mac_address) != 1:
                         continue
                     mac = sighting.mac_address[0]
                     instance = sighting.object_identifier.instance
                     if (mac == config.mac or not config.first_station <= mac <= config.last_station
                             or not config.low <= instance <= config.high):
                         continue
-                    key = instance, mac
-                    if key not in devices:
-                        device = Device(instance, f"Device {instance}", (), str(mac),
-                                        datetime.now(UTC).isoformat(timespec="seconds"))
-                        devices[key] = device
-                        publish(device)
+                    if sighting.source_network is not None or sighting.source_address is not None:
+                        forwarding_stations.add(mac)
+                    else:
+                        add(instance, mac)
                 if attempt > 0 and devices and len(devices) == previous_count:
                     break
+            unresolved = forwarding_stations.difference(mac for _, mac in devices)
+            for instance, mac in await self.identify_forwarding_stations(client, unresolved, limits):
+                add(instance, mac)
             for key, device in devices.items():
                 devices[key] = await self.device_metadata(client, device)
                 publish(devices[key])
             if publish_properties is not None:
                 await self.read_discovered_device_properties(client, devices.values(), publish_properties)
         return tuple(devices.values())
+
+    async def identify_forwarding_stations(self, client, stations, limits):
+        if not stations:
+            return ()
+        # A global reply can carry the forwarding router's MAC. Some routers
+        # also attach a network source address to their own I-Am.
+        await client.clear_devices()
+        for mac in sorted(stations):
+            await client.who_is_directed(str(mac), **limits)
+        await asyncio.sleep(2)
+
+        verified = []
+        for sighting in await client.discovered_devices():
+            if len(sighting.mac_address) != 1:
+                continue
+            mac = sighting.mac_address[0]
+            instance = sighting.object_identifier.instance
+            if mac not in stations or not self.connection.low <= instance <= self.connection.high:
+                continue
+            # An unicast read to this link address must confirm its own ID.
+            candidate = Device(instance, "", (), str(mac))
+            identity = await self._read(client, candidate, f"device,{instance}", "object-identifier")
+            if identity == sighting.object_identifier:
+                verified.append((instance, mac))
+                stations.remove(mac)
+        return verified
 
     @classmethod
     async def _read(cls, client, device, object_id, prop, index=None):
