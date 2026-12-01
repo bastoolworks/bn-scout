@@ -585,6 +585,27 @@ def test_serial_normalises_native_object_list_and_property_list():
     properties = native.PropertyValue.list([native.PropertyValue.enumerated(85)])
     assert serial.SerialAdapter._normalise(objects, "object-list") == [("analog-value", 4)]
     assert serial.SerialAdapter._normalise(properties, "property-list") == ("present-value",)
+    assert serial.SerialAdapter._normalise(native.PropertyValue.unsigned(1), "property-list", 0) == 1
+    assert serial.SerialAdapter._normalise(native.PropertyValue.enumerated(85), "property-list", 1) == "present-value"
+
+
+def test_serial_device_properties_use_bacnet_labels_and_date_formats():
+    from bs_scout.bacnet.serial import SerialAdapter, native
+
+    values = (
+        ("system-status", native.PropertyValue.enumerated(0), "operational"),
+        ("system-status", native.PropertyValue.enumerated(128), "128"),
+        ("segmentation-supported", native.PropertyValue.enumerated(3), "no-segmentation"),
+        ("protocol-services-supported", native.PropertyValue.bit_string(2, b"\x07\x00"),
+         "subscribe-cov; atomic-read-file; atomic-write-file"),
+        ("protocol-object-types-supported", native.PropertyValue.bit_string(7, b"\x80"), "analog-input"),
+        ("local-date", native.PropertyValue.date(2015, 4, 26, 7), "2015-4-26 sun"),
+        ("local-date", native.PropertyValue.date(255, 255, 255, 255), "*-*-* *"),
+        ("local-time", native.PropertyValue.time(10, 39, 32, 0), "10:39:32.00"),
+    )
+    for name, raw, expected in values:
+        value = SerialAdapter._normalise(raw, name)
+        assert SerialAdapter.format_property(name, value).value == expected
 
 
 def test_unused_bacnet_ip_context_releases_udp_port():

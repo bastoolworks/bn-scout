@@ -6,8 +6,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import rusty_bacnet as native
-from bacpypes3.basetypes import EngineeringUnits
-from bacpypes3.primitivedata import ObjectType, PropertyIdentifier, Real
+from bacpypes3.basetypes import (
+    BackupState, DeviceStatus, EngineeringUnits, ObjectTypesSupported, Segmentation, ServicesSupported,
+)
+from bacpypes3.primitivedata import Date, ObjectType, PropertyIdentifier, Real, Time
 
 from bs_scout.bacnet.reader import ObjectReader
 from bs_scout.changes import MissingProperty, Rejected, Setting
@@ -15,6 +17,15 @@ from bs_scout.explorer import Device
 
 
 BAUD_RATES = (9600, 19200, 38400, 57600, 76800, 115200)
+DEVICE_ENUM_TYPES = {
+    "system-status": DeviceStatus,
+    "segmentation-supported": Segmentation,
+    "backup-and-restore-state": BackupState,
+}
+DEVICE_BIT_TYPES = {
+    "protocol-services-supported": ServicesSupported,
+    "protocol-object-types-supported": ObjectTypesSupported,
+}
 
 
 @dataclass(frozen=True)
@@ -146,13 +157,24 @@ class SerialAdapter(ObjectReader):
                 return object_pair(value)
             return [object_pair(getattr(entry, "value", entry)) for entry in value]
         if prop == "property-list":
-            return tuple(str(PropertyIdentifier(getattr(item, "value", item))) for item in value)
+            if index is None:
+                return tuple(str(PropertyIdentifier(getattr(item, "value", item))) for item in value)
+            return value if index == 0 else str(PropertyIdentifier(value))
         if prop in {"state-text", "alarm-values", "fault-values"}:
             if not isinstance(value, (list, tuple)):
                 return None
             return tuple(getattr(item, "value", item) for item in value)
         if prop == "units":
             return str(EngineeringUnits(value))
+        if result.tag == "enumerated" and prop in DEVICE_ENUM_TYPES:
+            return DEVICE_ENUM_TYPES[prop](value)
+        if result.tag == "bit_string" and prop in DEVICE_BIT_TYPES:
+            return DEVICE_BIT_TYPES[prop](value.bits)
+        if result.tag == "date":
+            year, month, day, weekday = value
+            return Date((255 if year == 255 else year - 1900, month, day, weekday))
+        if result.tag == "time":
+            return Time(value)
         return Real(value) if result.tag == "real" else value
 
     @classmethod
