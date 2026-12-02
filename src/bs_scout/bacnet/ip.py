@@ -142,34 +142,43 @@ class IPAdapter(ObjectReader):
         seen = {}
         async with self.client() as app:
             router = Address(f"{config.router}:{config.port}") if config.router else None
-            destinations = [router or LocalBroadcast()]
-            announced = await asyncio.wait_for(
-                app.nse.who_is_router_to_network(destination=router), timeout=5
-            )
-            routes = dict.fromkeys(
-                (network, str(reply.pduSource) if router is None else str(router))
-                for _, reply in announced for network in reply.iartnNetworkList
-                if 1 <= network <= 65534
-            )
-            destinations.extend(Address(f"{network}:*@{hop}") for network, hop in routes)
-            for destination in destinations:
-                sightings = await app.who_is(config.low, config.high, destination, timeout=2)
-                for sighting in sightings:
-                    instance = sighting.iAmDeviceIdentifier[1]
-                    if not config.low <= instance <= config.high:
-                        continue
-                    source = str(sighting.pduSource)
-                    station, via, hop = source.partition("@")
-                    _, _, address = station.partition(":")
-                    if via and address == hop:
-                        # Some routers answer through a self-route for their own device.
-                        source = hop
-                    key = (instance, source)
-                    if key in seen:
-                        continue
+
+            def record(sighting):
+                instance = sighting.iAmDeviceIdentifier[1]
+                if not config.low <= instance <= config.high:
+                    return
+                source = str(sighting.pduSource)
+                station, via, hop = source.partition("@")
+                _, _, address = station.partition(":")
+                if via and address == hop:
+                    # Some routers answer through a self-route for their own device.
+                    source = hop
+                key = (instance, source)
+                if key not in seen:
                     device = Device(instance, f"Device {instance}", (), source, datetime.now(UTC).isoformat(timespec="seconds"))
                     publish(device)
                     seen[key] = device
+
+            # Router announcements and I-Am replies can be missed on the first pass.
+            routes = {}
+            for _ in range(2):
+                try:
+                    announced = await asyncio.wait_for(
+                        app.nse.who_is_router_to_network(destination=router), timeout=5
+                    )
+                except TimeoutError:
+                    announced = ()
+                routes.update(dict.fromkeys(
+                    (network, str(reply.pduSource) if router is None else str(router))
+                    for _, reply in announced for network in reply.iartnNetworkList
+                    if 1 <= network <= 65534
+                ))
+                destinations = [router or LocalBroadcast()]
+                destinations.extend(Address(f"{network}:*@{hop}") for network, hop in routes)
+                for destination in destinations:
+                    sightings = await app.who_is(config.low, config.high, destination, timeout=2)
+                    for sighting in sightings:
+                        record(sighting)
 
             async def describe(device):
                 device = await self.device_metadata(app, device)
@@ -191,6 +200,11 @@ class IPAdapter(ObjectReader):
                 return None
             return result
         except (ErrorRejectAbortNack, TimeoutError):
+            return None
+        except ValueError:
+            if prop != "object-name":
+                raise
+            # Some controllers return an empty name, which BACpypes3 rejects.
             return None
 
     @staticmethod
