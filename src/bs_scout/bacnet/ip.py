@@ -14,7 +14,7 @@ from bacpypes3.basetypes import ErrorType
 from bacpypes3.constructeddata import Choice
 from bacpypes3.primitivedata import Boolean, CharacterString, Double, Enumerated, Integer, Null, ObjectIdentifier, Real, Unsigned
 from bacpypes3.argparse import SimpleArgumentParser
-from bacpypes3.pdu import Address, LocalBroadcast
+from bacpypes3.pdu import Address, GlobalBroadcast, LocalBroadcast
 from bacpypes3.settings import settings
 
 from bs_scout.bacnet.reader import ObjectReader
@@ -142,6 +142,7 @@ class IPAdapter(ObjectReader):
         seen = {}
         async with self.client() as app:
             router = Address(f"{config.router}:{config.port}") if config.router else None
+            routes = {}
 
             def record(sighting):
                 instance = sighting.iAmDeviceIdentifier[1]
@@ -149,19 +150,21 @@ class IPAdapter(ObjectReader):
                     return
                 source = str(sighting.pduSource)
                 station, via, hop = source.partition("@")
-                _, _, address = station.partition(":")
+                network, _, address = station.partition(":")
                 if via and address == hop:
                     # Some routers answer through a self-route for their own device.
                     source = hop
+                elif via and router is None and network.isdecimal() and 1 <= int(network) <= 65534:
+                    routes[(int(network), hop)] = None
                 key = (instance, source)
                 if key not in seen:
                     device = Device(instance, f"Device {instance}", (), source, datetime.now(UTC).isoformat(timespec="seconds"))
                     publish(device)
                     seen[key] = device
 
-            # Router announcements and I-Am replies can be missed on the first pass.
-            routes = {}
-            for _ in range(2):
+            # A global Who-Is can reach routed devices even when their router
+            # misses the network-number inquiry. Keep explicit router scans scoped.
+            for broadcast in (LocalBroadcast(), GlobalBroadcast()):
                 try:
                     announced = await asyncio.wait_for(
                         app.nse.who_is_router_to_network(destination=router), timeout=5
@@ -173,9 +176,12 @@ class IPAdapter(ObjectReader):
                     for _, reply in announced for network in reply.iartnNetworkList
                     if 1 <= network <= 65534
                 ))
-                destinations = [router or LocalBroadcast()]
-                destinations.extend(Address(f"{network}:*@{hop}") for network, hop in routes)
-                for destination in destinations:
+                sightings = await app.who_is(config.low, config.high, router or broadcast, timeout=2)
+                for sighting in sightings:
+                    record(sighting)
+                # A routed I-Am also identifies the route for a focused retry.
+                for network, hop in tuple(routes):
+                    destination = Address(f"{network}:*@{hop}")
                     sightings = await app.who_is(config.low, config.high, destination, timeout=2)
                     for sighting in sightings:
                         record(sighting)

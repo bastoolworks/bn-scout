@@ -492,6 +492,43 @@ def test_routed_discovery_uses_announced_network_and_filters_instances():
     assert devices[0].point_count == 0
 
 
+def test_unscoped_discovery_finds_routed_devices_without_router_announcements():
+    from types import SimpleNamespace
+
+    class RouterFixture(IPAdapter):
+        @asynccontextmanager
+        async def client(self):
+            yield self
+
+        @property
+        def nse(self):
+            return self
+
+        async def who_is_router_to_network(self, destination):
+            assert destination is None
+            return []
+
+        async def who_is(self, low, high, destination, timeout):
+            router = SimpleNamespace(iAmDeviceIdentifier=("device", 1), pduSource="192.0.2.9")
+            if str(destination) == "*":
+                return [router]
+            downstream = SimpleNamespace(iAmDeviceIdentifier=("device", 2), pduSource="20:7@192.0.2.9")
+            if str(destination) == "*:*":
+                return [router, downstream]
+            assert str(destination) == "20:*@192.0.2.9"
+            other = SimpleNamespace(iAmDeviceIdentifier=("device", 3), pduSource="20:12@192.0.2.9")
+            return [downstream, other]
+
+        async def _read(self, app, device, object_id, prop, index=None):
+            return 1 if prop == "object-list" else None
+
+    adapter = RouterFixture(IPConnection(IPv4Interface("192.0.2.1/24"), 47808))
+    devices = asyncio.run(adapter.discover(lambda _: None))
+    assert [(device.instance, device.address) for device in devices] == [
+        (1, "192.0.2.9"), (2, "20:7@192.0.2.9"), (3, "20:12@192.0.2.9"),
+    ]
+
+
 def test_edit_selection_previews_mixed_values_and_reports_verified_results(monkeypatch):
     import time
 
