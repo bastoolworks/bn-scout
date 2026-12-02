@@ -177,6 +177,34 @@ def test_indexed_inventory_preserves_partial_results():
     assert [str(point.identifier) for point in scan.points] == ["analog-input,1", "binary-input,1"]
 
 
+def test_ip_inventory_completes_when_device_name_cannot_be_decoded():
+    class Peer:
+        async def read_property(self, address, object_id, prop, index):
+            if prop == "object-list":
+                return 2 if index == 0 else [("device", 1), ("analog-input", 1)]
+            if prop == "object-name":
+                if object_id == "device,1":
+                    raise ValueError("minimum length: 1")
+                return "Supply temperature"
+            return None
+
+        async def read_property_multiple(self, address, parameters):
+            raise ValueError("minimum length: 1")
+
+    async def check():
+        adapter = IPAdapter(IPConnection(IPv4Interface("192.0.2.1/24"), 47808))
+        peer = Peer()
+        device = Device(1, "Device 1", (), "192.0.2.2")
+        discovered = await adapter.device_metadata(peer, device)
+        assert discovered.name == "Device 1"
+        assert discovered.point_count == 1
+        scan = await adapter.scan_points(discovered, lambda point: None, client=peer)
+        assert scan.complete
+        assert [point.label for point in scan.points] == ["DV1", "AI1 · Supply temperature"]
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("recovers", [True, False])
 def test_inventory_retries_when_list_and_count_are_both_unavailable(recovers):
     attempts = []
@@ -411,6 +439,8 @@ def test_routed_discovery_uses_announced_network_and_filters_instances():
 
     bacnet_settings.settings.route_aware = True
     reads = []
+    router_queries = []
+    routed_queries = []
 
     class RouterFixture(IPAdapter):
         @asynccontextmanager
@@ -423,6 +453,9 @@ def test_routed_discovery_uses_announced_network_and_filters_instances():
 
         async def who_is_router_to_network(self, destination):
             assert str(destination) == "192.0.2.9"
+            router_queries.append(destination)
+            if len(router_queries) == 2:
+                return []
             return [(None, SimpleNamespace(iartnNetworkList=[20, 20]))]
 
         async def who_is(self, low, high, destination, timeout):
@@ -430,6 +463,9 @@ def test_routed_discovery_uses_announced_network_and_filters_instances():
             if str(destination) == "192.0.2.9":
                 return []
             assert str(destination) == "20:*@192.0.2.9"
+            routed_queries.append(destination)
+            if len(routed_queries) == 1:
+                return []
             inside = SimpleNamespace(iAmDeviceIdentifier=("device", 42),
                                      pduSource="20:21@192.0.2.9")
             outside = SimpleNamespace(iAmDeviceIdentifier=("device", 43),
@@ -447,6 +483,7 @@ def test_routed_discovery_uses_announced_network_and_filters_instances():
     config = IPConnection(IPv4Interface("192.0.2.1/24"), 47808, IPv4Address("192.0.2.9"), 42, 42)
     progress = []
     devices = asyncio.run(RouterFixture(config).discover(progress.append))
+    assert len(router_queries) == len(routed_queries) == 2
     assert len(devices) == 1 and len(progress) == 2
     assert reads == [("object-name", None), ("object-list", 0), ("object-name", None)]
     assert progress[-1] == devices[0]
