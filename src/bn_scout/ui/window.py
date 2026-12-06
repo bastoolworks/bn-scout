@@ -15,23 +15,24 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from bs_scout.bacnet.ip import IPAdapter
-from bs_scout.bacnet.reader import DeviceProperties
-from bs_scout.bacnet.serial import SerialAdapter
-from bs_scout.changes import Target, command_priority_values, parse_device_instance, write_selected, write_value
-from bs_scout.explorer import BINARY_OBJECT_TYPES, DemoAdapter, Device, Point, Property, binary_state_labels
-from bs_scout.project import Project, connection_data, connection_from_data, load_project, save_project
-from bs_scout.ui.change_tools import ChangeTools
-from bs_scout.ui.connection import IPDialog, SerialDialog
-from bs_scout.ui.details_table import DetailsTable
-from bs_scout.ui.device_tree import (
+from bn_scout import APP_NAME, LEGACY_APP_NAME
+from bn_scout.bacnet.ip import IPAdapter
+from bn_scout.bacnet.reader import DeviceProperties
+from bn_scout.bacnet.serial import SerialAdapter
+from bn_scout.changes import Target, command_priority_values, parse_device_instance, write_selected, write_value
+from bn_scout.explorer import BINARY_OBJECT_TYPES, DemoAdapter, Device, Point, Property, binary_state_labels
+from bn_scout.project import Project, connection_data, connection_from_data, load_project, save_project
+from bn_scout.ui.change_tools import ChangeTools
+from bn_scout.ui.connection import IPDialog, SerialDialog
+from bn_scout.ui.details_table import DetailsTable
+from bn_scout.ui.device_tree import (
     DOWNSTREAM_COUNT_ROLE, TREE_ITEM_PADDING, DeviceDelegate, DeviceTree, device_details, routing, station_details,
 )
-from bs_scout.ui.multi_selection import common_entries, selected_value
-from bs_scout.ui.operation import Operation
-from bs_scout.ui.priority_dialog import PriorityDialog
-from bs_scout.ui.property_editor import VALUE_ACTIONS_ROLE, VALUE_PRIORITY_ROLE, PropertyEditor
-from bs_scout.ui.scan_progress import ScanProgress
+from bn_scout.ui.multi_selection import common_entries, selected_value
+from bn_scout.ui.operation import Operation
+from bn_scout.ui.priority_dialog import PriorityDialog
+from bn_scout.ui.property_editor import VALUE_ACTIONS_ROLE, VALUE_PRIORITY_ROLE, PropertyEditor
+from bn_scout.ui.scan_progress import ScanProgress
 
 
 DEVICE_OBJECT_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -47,8 +48,8 @@ COMMANDABLE_OUTPUT_TYPES = {"analog-output", "binary-output", "multi-state-outpu
 class ExplorerWindow(QMainWindow):
     def __init__(self, *, settings=None):
         super().__init__()
-        self.settings = settings if settings is not None else QSettings("BS-Scout", "BS-Scout")
-        self.setWindowTitle("BS-Scout")
+        self.settings = settings if settings is not None else QSettings(LEGACY_APP_NAME, LEGACY_APP_NAME)
+        self.setWindowTitle(APP_NAME)
         self.resize(1120, 610)
         self.adapter = DemoAdapter()
         self.generation = 0
@@ -256,7 +257,7 @@ class ExplorerWindow(QMainWindow):
         self.dirty = False
         self.demo = False
         self.project_templates = {}
-        self.setWindowTitle("BS-Scout")
+        self.setWindowTitle(APP_NAME)
         self.live = None
         self.devices.clear()
         self.status_misses.clear()
@@ -282,7 +283,7 @@ class ExplorerWindow(QMainWindow):
             return
         self.reset_project()
         self.demo = True
-        self.setWindowTitle("BS-Scout · Offline demo")
+        self.setWindowTitle(f"{APP_NAME} · Offline demo")
         device = self.adapter.device
         root = self.add_device(device)
         for point in device.points:
@@ -293,7 +294,7 @@ class ExplorerWindow(QMainWindow):
     def open_project(self):
         if not self.can_replace_project():
             return
-        name, _ = QFileDialog.getOpenFileName(self, "Open project", "", "BS-Scout project (*.bsscout)")
+        name, _ = QFileDialog.getOpenFileName(self, "Open project", "", f"{APP_NAME} project (*.bnscout *.bsscout)")
         if not name:
             return
         path = Path(name)
@@ -317,12 +318,12 @@ class ExplorerWindow(QMainWindow):
     def save_project(self, _checked=False, *, save_as=False):
         path = None if save_as else self.project_path
         if path is None:
-            name, _ = QFileDialog.getSaveFileName(self, "Save project", "", "BS-Scout project (*.bsscout)")
+            name, _ = QFileDialog.getSaveFileName(self, "Save project", "", f"{APP_NAME} project (*.bnscout)")
             if not name:
                 return False
             path = Path(name)
             if not path.suffix:
-                path = path.with_suffix(".bsscout")
+                path = path.with_suffix(".bnscout")
         devices = []
         for root in self.devices.values():
             device = root.data(0, Qt.ItemDataRole.UserRole)

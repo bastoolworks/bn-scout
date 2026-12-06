@@ -6,8 +6,8 @@ from PySide6.QtCore import QEvent, QRect, Qt
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QComboBox, QStyle, QStyledItemDelegate, QStyleOptionFocusRect, QStyleOptionViewItem
 
-from bs_scout.explorer import DEFAULT_BINARY_STATES, state_label
-from bs_scout.ui.multi_selection import eye_icon
+from bn_scout.explorer import DEFAULT_BINARY_STATES, state_label
+from bn_scout.ui.multi_selection import eye_icon
 
 
 VALUE_ACTIONS_ROLE = Qt.ItemDataRole.UserRole + 1

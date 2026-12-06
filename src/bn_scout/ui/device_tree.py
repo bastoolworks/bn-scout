@@ -6,7 +6,7 @@ from PySide6.QtCore import QEvent, QRect, QSize, Qt
 from PySide6.QtGui import QFont, QFontMetrics, QPalette
 from PySide6.QtWidgets import QHeaderView, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTreeWidget
 
-from bs_scout.explorer import Device
+from bn_scout.explorer import Device
 
 
 TREE_ITEM_PADDING = "4px 6px"

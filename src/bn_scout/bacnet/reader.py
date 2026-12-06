@@ -6,8 +6,8 @@ from dataclasses import dataclass, replace
 
 from bacpypes3.primitivedata import Double, Real
 
-from bs_scout.changes import MissingProperty, Rejected
-from bs_scout.explorer import BINARY_OBJECT_TYPES, Device, ObjectIdentifier, Point, Property, binary_state_labels, state_label
+from bn_scout.changes import MissingProperty, Rejected
+from bn_scout.explorer import BINARY_OBJECT_TYPES, Device, ObjectIdentifier, Point, Property, binary_state_labels, state_label
 
 
 BINARY_TEXT_PROPERTIES = ("inactive-text", "active-text")

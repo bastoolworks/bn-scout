@@ -12,9 +12,9 @@ from bacpypes3.basetypes import (
 )
 from bacpypes3.primitivedata import Date, ObjectType, PropertyIdentifier, Real, Time
 
-from bs_scout.bacnet.reader import ObjectReader
-from bs_scout.changes import MissingProperty, Rejected, Setting
-from bs_scout.explorer import Device
+from bn_scout.bacnet.reader import ObjectReader
+from bn_scout.changes import MissingProperty, Rejected, Setting
+from bn_scout.explorer import Device
 
 
 BAUD_RATES = (9600, 19200, 38400, 57600, 76800, 115200)

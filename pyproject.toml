@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "bs-scout"
+name = "bn-scout"
 version = "0.1.0"
 description = "Local building systems explorer"
 license = "Apache-2.0"
@@ -15,7 +15,7 @@ test = ["pytest==9.2.0"]
 package = ["pyinstaller==6.22.3"]
 
 [project.gui-scripts]
-bs-scout = "bs_scout.__main__:main"
+bn-scout = "bn_scout.__main__:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

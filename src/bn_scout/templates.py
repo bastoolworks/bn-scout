@@ -6,8 +6,8 @@ import sqlite3
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from bs_scout.changes import Change, Rejected, Setting, Target
-from bs_scout.explorer import ObjectIdentifier, Point
+from bn_scout.changes import Change, Rejected, Setting, Target
+from bn_scout.explorer import ObjectIdentifier, Point
 
 
 @dataclass(frozen=True)

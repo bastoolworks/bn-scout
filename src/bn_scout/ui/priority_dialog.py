@@ -8,8 +8,8 @@ from PySide6.QtWidgets import (
     QLineEdit, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem,
 )
 
-from bs_scout.explorer import Property
-from bs_scout.ui.property_editor import state_choices
+from bn_scout.explorer import Property
+from bn_scout.ui.property_editor import state_choices
 
 
 def priority_label(number):

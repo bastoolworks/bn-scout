@@ -6,12 +6,12 @@ from ipaddress import IPv4Interface
 
 import pytest
 
-from bs_scout.bacnet.ip import IPAdapter, IPConnection
-from bs_scout.bacnet.reader import ObjectReader
-from bs_scout.changes import Change, Rejected, Setting, Target, command_priority_values, verify_changes, write_selected, write_value
-from bs_scout.explorer import Device, ObjectIdentifier, Point, Property
-from bs_scout.project import Project, load_project, save_project
-from bs_scout.templates import Entry, Profile, Template, compare_template, list_templates, make_template, put_template
+from bn_scout.bacnet.ip import IPAdapter, IPConnection
+from bn_scout.bacnet.reader import ObjectReader
+from bn_scout.changes import Change, Rejected, Setting, Target, command_priority_values, verify_changes, write_selected, write_value
+from bn_scout.explorer import Device, ObjectIdentifier, Point, Property
+from bn_scout.project import Project, load_project, save_project
+from bn_scout.templates import Entry, Profile, Template, compare_template, list_templates, make_template, put_template
 
 
 POINT = Point(ObjectIdentifier("analog-value", 1), "Heating setpoint", "")
@@ -119,7 +119,7 @@ def test_project_round_trip_keeps_templates_and_last_good_file(tmp_path, monkeyp
     def fail(*_args):
         raise OSError("Disk failure")
 
-    monkeypatch.setattr("bs_scout.project.os.replace", fail)
+    monkeypatch.setattr("bn_scout.project.os.replace", fail)
     with pytest.raises(OSError, match="Disk failure"):
         save_project(path, Project(None, ()))
     assert path.read_bytes() == previous
@@ -534,7 +534,7 @@ def test_edit_selection_previews_mixed_values_and_reports_verified_results(monke
 
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QInputDialog
-    from bs_scout.ui.window import ExplorerWindow
+    from bn_scout.ui.window import ExplorerWindow
 
     app = QApplication.instance() or QApplication([])
     window = ExplorerWindow()
@@ -586,7 +586,7 @@ def test_edit_selection_previews_mixed_values_and_reports_verified_results(monke
 def test_template_library_renames_saved_and_project_copies(tmp_path, monkeypatch):
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication, QInputDialog, QListWidget, QPushButton
-    from bs_scout.ui.window import ExplorerWindow
+    from bn_scout.ui.window import ExplorerWindow
 
     app = QApplication.instance() or QApplication([])
     window = ExplorerWindow()
@@ -633,7 +633,7 @@ def test_template_library_renames_saved_and_project_copies(tmp_path, monkeypatch
 
 
 def test_serial_open_retries_transient_busy(monkeypatch):
-    from bs_scout.bacnet import serial
+    from bn_scout.bacnet import serial
 
     count = 0
 
@@ -659,7 +659,7 @@ def test_serial_open_retries_transient_busy(monkeypatch):
 @pytest.mark.parametrize("first_pass_has_local_reply", [False, True])
 def test_serial_discovery_combines_passes_and_ignores_routed_replies(monkeypatch, first_pass_has_local_reply):
     from types import SimpleNamespace
-    from bs_scout.bacnet import serial
+    from bn_scout.bacnet import serial
 
     calls = []
     opened = []
@@ -712,7 +712,7 @@ def test_serial_discovery_combines_passes_and_ignores_routed_replies(monkeypatch
 
 def test_serial_discovery_verifies_a_router_that_announces_itself_with_a_network_source(monkeypatch):
     from types import SimpleNamespace
-    from bs_scout.bacnet import serial
+    from bn_scout.bacnet import serial
 
     def response(instance, mac, network=None):
         identifier = serial.native.ObjectIdentifier(serial.native.ObjectType.DEVICE, instance)
@@ -766,7 +766,7 @@ def test_serial_discovery_verifies_a_router_that_announces_itself_with_a_network
 @pytest.mark.parametrize("route_matches", [True, False])
 def test_serial_routed_requests_verify_the_discovered_route_before_dispatching(route_matches):
     from types import SimpleNamespace
-    from bs_scout.bacnet import serial
+    from bn_scout.bacnet import serial
 
     gateway = Device(42, "Gateway", (), "222:0xc00002f1bac0@5")
     calls = []
@@ -813,7 +813,7 @@ def test_serial_routed_requests_verify_the_discovered_route_before_dispatching(r
 
 
 def test_serial_normalises_native_object_list_and_property_list():
-    from bs_scout.bacnet import serial
+    from bn_scout.bacnet import serial
 
     native = serial.native
     identifier = native.ObjectIdentifier(native.ObjectType.ANALOG_VALUE, 4)
@@ -826,7 +826,7 @@ def test_serial_normalises_native_object_list_and_property_list():
 
 
 def test_serial_device_properties_use_bacnet_labels_and_date_formats():
-    from bs_scout.bacnet.serial import SerialAdapter, native
+    from bn_scout.bacnet.serial import SerialAdapter, native
 
     values = (
         ("system-status", native.PropertyValue.enumerated(0), "operational"),
@@ -936,7 +936,7 @@ def test_parallel_reads_use_independent_links_and_keep_each_routed_trunk_serial(
 def test_serial_binary_priority_array_reads_bulk_or_falls_back_to_indexed_values():
     import rusty_bacnet as native
 
-    from bs_scout.bacnet.serial import SerialAdapter, SerialConnection
+    from bn_scout.bacnet.serial import SerialAdapter, SerialConnection
 
     point = Point(ObjectIdentifier("binary-output", 1), "Fan output", "")
     target = Target(Device(101, "Fixture", (), "21"), point, "present-value")
@@ -974,7 +974,7 @@ def test_serial_capture_batch_keeps_bacnet_wire_types():
     import rusty_bacnet as native
     from bacpypes3.primitivedata import PropertyIdentifier
 
-    from bs_scout.bacnet.serial import SerialAdapter
+    from bn_scout.bacnet.serial import SerialAdapter
 
     class Client:
         async def read_property_multiple(self, address, objects):
@@ -1000,7 +1000,7 @@ def test_serial_capture_batch_keeps_bacnet_wire_types():
 
 @pytest.mark.parametrize("bulk_supported", [True, False])
 def test_selected_template_points_capture_eligible_values_without_active_priorities(bulk_supported):
-    from bs_scout.changes import MissingProperty
+    from bn_scout.changes import MissingProperty
 
     setpoint = Point(ObjectIdentifier("analog-value", 1), "Setpoint", "")
     mode = Point(ObjectIdentifier("binary-value", 2), "Mode", "", commandable=True)

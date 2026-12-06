@@ -17,9 +17,9 @@ from bacpypes3.argparse import SimpleArgumentParser
 from bacpypes3.pdu import Address, GlobalBroadcast, LocalBroadcast
 from bacpypes3.settings import settings
 
-from bs_scout.bacnet.reader import ObjectReader
-from bs_scout.changes import MissingProperty, Rejected, Setting
-from bs_scout.explorer import Device
+from bn_scout.bacnet.reader import ObjectReader
+from bn_scout.changes import MissingProperty, Rejected, Setting
+from bn_scout.explorer import Device
 
 
 IP_TYPES = (

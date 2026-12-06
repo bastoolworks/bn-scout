@@ -7,10 +7,10 @@ from ipaddress import IPv4Address, IPv4Interface
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from bs_scout.bacnet.ip import IPConnection
-from bs_scout.bacnet.serial import SerialConnection
-from bs_scout.explorer import Device, ObjectIdentifier, Point, Property
-from bs_scout.templates import Template
+from bn_scout.bacnet.ip import IPConnection
+from bn_scout.bacnet.serial import SerialConnection
+from bn_scout.explorer import Device, ObjectIdentifier, Point, Property
+from bn_scout.templates import Template
 
 
 @dataclass(frozen=True)
@@ -79,7 +79,7 @@ def load_property(row):
 def load_project(path):
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
-        raise ValueError("Unsupported BS-Scout project format.")
+        raise ValueError("Unsupported BN-Scout project format.")
     connection = connection_from_data(data["connection"])
     devices = []
     seen = set()

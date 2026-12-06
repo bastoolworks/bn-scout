@@ -53,7 +53,7 @@ jobs:
     timeout-minutes: 20
     env:
       QT_QPA_PLATFORM: offscreen
-      ARCHIVE: BS-Scout-${{ inputs.tag }}-${{ matrix.platform }}.zip
+      ARCHIVE: BN-Scout-${{ inputs.tag }}-${{ matrix.platform }}.zip
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -66,32 +66,32 @@ jobs:
           python -m pip install -e ".[test,package]"
           python -m pytest -q
       - name: Build the desktop app
-        run: python -m PyInstaller --noconfirm --windowed --name BS-Scout --paths src src/bs_scout/__main__.py
+        run: python -m PyInstaller --noconfirm --windowed --name BN-Scout --paths src src/bn_scout/__main__.py
       - name: Zip and launch the macOS package
         if: runner.os == 'macOS'
         shell: bash
         timeout-minutes: 2
         run: |
           mkdir package
-          ditto dist/BS-Scout.app package/BS-Scout.app
+          ditto dist/BN-Scout.app package/BN-Scout.app
           cp LICENSE package/LICENSE
           ditto -c -k package "$ARCHIVE"
           ditto -x -k "$ARCHIVE" extracted
           cmp LICENSE extracted/LICENSE
-          codesign --verify --deep --strict extracted/BS-Scout.app
-          extracted/BS-Scout.app/Contents/MacOS/BS-Scout --smoke-test
+          codesign --verify --deep --strict extracted/BN-Scout.app
+          extracted/BN-Scout.app/Contents/MacOS/BN-Scout --smoke-test
       - name: Zip and launch the Windows package
         if: runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 2
         run: |
-          Copy-Item LICENSE dist/BS-Scout/LICENSE
-          Compress-Archive -Path dist/BS-Scout -DestinationPath $env:ARCHIVE
+          Copy-Item LICENSE dist/BN-Scout/LICENSE
+          Compress-Archive -Path dist/BN-Scout -DestinationPath $env:ARCHIVE
           Expand-Archive -Path $env:ARCHIVE -DestinationPath extracted
-          if ((Get-FileHash LICENSE).Hash -ne (Get-FileHash extracted/BS-Scout/LICENSE).Hash) {
+          if ((Get-FileHash LICENSE).Hash -ne (Get-FileHash extracted/BN-Scout/LICENSE).Hash) {
             throw "The packaged licence differs from the repository licence."
           }
-          $app = Start-Process -FilePath extracted/BS-Scout/BS-Scout.exe -ArgumentList '--smoke-test' -PassThru -Wait
+          $app = Start-Process -FilePath extracted/BN-Scout/BN-Scout.exe -ArgumentList '--smoke-test' -PassThru -Wait
           if ($app.ExitCode -ne 0) {
             throw "Packaged app smoke test failed with exit code $($app.ExitCode)."
           }
@@ -119,18 +119,18 @@ jobs:
         shell: bash
         run: |
           cd release
-          windows="BS-Scout-$TAG-windows-x64.zip"
-          macos="BS-Scout-$TAG-macos-arm64.zip"
+          windows="BN-Scout-$TAG-windows-x64.zip"
+          macos="BN-Scout-$TAG-macos-arm64.zip"
           sha256sum "$windows" "$macos" > SHA256SUMS.txt
           cat > release-notes.md <<'NOTES'
           Desktop preview for Windows x64 and Apple Silicon macOS. No Python installation is required.
 
-          - Windows: extract the ZIP and launch `BS-Scout.exe` from the extracted `BS-Scout` folder.
-          - macOS: extract the ZIP and open `BS-Scout.app`. This preview is ad-hoc signed and has no Apple notarization. Gatekeeper may require approval.
+          - Windows: extract the ZIP and launch `BN-Scout.exe` from the extracted `BN-Scout` folder.
+          - macOS: extract the ZIP and open `BN-Scout.app`. This preview is ad-hoc signed and has no Apple notarization. Gatekeeper may require approval.
           - Windows builds are unsigned and may show a SmartScreen prompt.
           - Both packages passed the automated tests and launched the offline demo after extraction on GitHub-hosted runners. USB adapter and live BACnet checks require a physical bench.
           NOTES
           gh release create "$TAG" "$windows" "$macos" SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --title "BS-Scout $TAG" --notes-file release-notes.md \
+            --target "$GITHUB_SHA" --title "BN-Scout $TAG" --notes-file release-notes.md \
             --prerelease --draft
           gh release edit "$TAG" --draft=false
