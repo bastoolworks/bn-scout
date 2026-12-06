@@ -4,6 +4,7 @@
 /local/
 /.agents/local/
 *.bsscout
+*.bnscout
 *.pcap
 *.pcapng
 *.sqlite
@@ -34,6 +35,7 @@ htmlcov/
 *.egg-info/
 /build/
 /dist/
+/BN-Scout.spec
 /BS-Scout.spec
 
 # OS and editor files

@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass, replace
 from struct import pack, unpack
 
-from bs_scout.explorer import Device, Point, Property, state_label
+from bn_scout.explorer import Device, Point, Property, state_label
 
 
 @dataclass(frozen=True)

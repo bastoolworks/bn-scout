@@ -7,8 +7,8 @@ from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QPushButton, QSpinBox,
 )
 
-from bs_scout.bacnet.ip import IPConnection
-from bs_scout.bacnet.serial import BAUD_RATES, SerialConnection, serial_ports
+from bn_scout.bacnet.ip import IPConnection
+from bn_scout.bacnet.serial import BAUD_RATES, SerialConnection, serial_ports
 
 
 class IPDialog(QDialog):

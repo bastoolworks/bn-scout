@@ -4,16 +4,17 @@ import argparse
 
 from PySide6.QtWidgets import QApplication
 
-from bs_scout.ui.window import ExplorerWindow
+from bn_scout import APP_NAME
+from bn_scout.ui.window import ExplorerWindow
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Launch BS-Scout.")
+    parser = argparse.ArgumentParser(description=f"Launch {APP_NAME}.")
     parser.add_argument("--demo", action="store_true", help="Open the offline demo.")
     parser.add_argument("--smoke-test", action="store_true", help="Launch the offline demo and exit after verifying it loaded.")
     args = parser.parse_args()
     app = QApplication([])
-    app.setApplicationName("BS-Scout")
+    app.setApplicationName(APP_NAME)
     app.setStyle("Fusion")
     app.setStyleSheet("""
         QMainWindow { background: #f6f7f8; color: #22262a; }

@@ -6,10 +6,10 @@ from PySide6.QtCore import QSettings
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
-from bs_scout.bacnet.reader import DeviceProperties, PointScan
-from bs_scout.explorer import Device, ObjectIdentifier, Point, Property
-from bs_scout.project import Project, load_project, save_project
-from bs_scout.ui.window import ExplorerWindow
+from bn_scout.bacnet.reader import DeviceProperties, PointScan
+from bn_scout.explorer import Device, ObjectIdentifier, Point, Property
+from bn_scout.project import Project, load_project, save_project
+from bn_scout.ui.window import ExplorerWindow
 
 
 def settle(window):
@@ -126,8 +126,9 @@ def test_refresh_and_selection_merge_only_the_own_device_object(tmp_path, monkey
         assert labels(window)["Model name"] == "Model 410"
         assert proxy.label in labels(window)
 
-        window.project_path = tmp_path / "router.bsscout"
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(tmp_path / "router"), ""))
         assert window.save_project()
+        assert window.project_path == tmp_path / "router.bnscout"
         saved, = load_project(window.project_path).devices
         assert [point.identifier for point in saved.points] == [own.identifier, proxy.identifier]
         assert saved.points[0].properties[-1].value == "Model 410"
@@ -163,7 +164,7 @@ def test_existing_project_shows_cached_own_properties_on_the_parent(tmp_path, mo
 
 
 def test_verified_proxy_identity_changes_leave_the_owner_intact(tmp_path):
-    from bs_scout.changes import Change, Outcome, Setting, Target
+    from bn_scout.changes import Change, Outcome, Setting, Target
 
     device = Device(410, "Fixture router", (), "192.0.2.9")
     identifier = Property("Object identifier", "device,51", identifier="object-identifier")

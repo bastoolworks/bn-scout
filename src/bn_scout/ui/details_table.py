@@ -3,7 +3,7 @@
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import QHeaderView, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget
 
-from bs_scout.ui.property_editor import VALUE_ACTIONS_ROLE, value_action_rects
+from bn_scout.ui.property_editor import VALUE_ACTIONS_ROLE, value_action_rects
 
 
 class PropertyNameDelegate(QStyledItemDelegate):

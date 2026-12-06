@@ -7,8 +7,8 @@ import pytest
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from bs_scout.explorer import DemoAdapter, Property
-from bs_scout.ui.window import ExplorerWindow
+from bn_scout.explorer import DemoAdapter, Property
+from bn_scout.ui.window import ExplorerWindow
 
 
 def test_offline_explorer_read_cancel_and_reopen():
@@ -109,9 +109,9 @@ def wait_for(condition):
 def test_router_branch_opens_and_downstream_device_expands_lazily():
     from PySide6.QtCore import QPoint, Qt
 
-    from bs_scout.bacnet.reader import PointScan
-    from bs_scout.explorer import Device
-    from bs_scout.ui.device_tree import device_details
+    from bn_scout.bacnet.reader import PointScan
+    from bn_scout.explorer import Device
+    from bn_scout.ui.device_tree import device_details
 
     class Fixture:
         label = "BACnet/IP"
@@ -172,14 +172,14 @@ def test_connection_defaults_survive_a_restart_per_transport(tmp_path, monkeypat
     from PySide6.QtCore import QSettings, Qt
     from PySide6.QtWidgets import QDialogButtonBox
 
-    from bs_scout.bacnet.ip import IPConnection
-    from bs_scout.bacnet.serial import SerialConnection
-    from bs_scout.ui import connection as connection_ui
-    from bs_scout.ui.connection import IPDialog, SerialDialog
+    from bn_scout.bacnet.ip import IPConnection
+    from bn_scout.bacnet.serial import SerialConnection
+    from bn_scout.ui import connection as connection_ui
+    from bn_scout.ui.connection import IPDialog, SerialDialog
 
     monkeypatch.setattr(connection_ui, "serial_ports", lambda: ["COM6"])
     app = QApplication.instance() or QApplication([])
-    filename = str(tmp_path / "bs-scout.ini")
+    filename = str(tmp_path / "bn-scout.ini")
 
     class AcceptedDialog:
         def __init__(self, _, saved):
@@ -315,7 +315,7 @@ def test_explorer_columns_shrink_and_points_span_the_status_column():
 
 
 def test_discovery_progress_stays_under_toolbar_when_selection_changes():
-    from bs_scout.explorer import Device
+    from bn_scout.explorer import Device
 
     finish = Event()
 
@@ -407,7 +407,7 @@ def test_template_capture_shows_progress_and_can_cancel():
 
 
 def test_device_summary_separates_routed_and_direct_addresses():
-    from bs_scout.explorer import Device
+    from bn_scout.explorer import Device
 
     app = QApplication.instance() or QApplication([])
     window = ExplorerWindow()
@@ -438,7 +438,7 @@ def test_device_summary_separates_routed_and_direct_addresses():
 
 
 def test_point_scan_displays_known_work_as_a_percentage():
-    from bs_scout.explorer import Device
+    from bn_scout.explorer import Device
 
     class PointFixture:
         label = "BACnet/IP"
@@ -476,8 +476,8 @@ def test_live_selection_loads_properties_and_enter_writes_only_verified_values()
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QLineEdit
 
-    from bs_scout.changes import Rejected, Setting
-    from bs_scout.explorer import Device, ObjectIdentifier, Point
+    from bn_scout.changes import Rejected, Setting
+    from bn_scout.explorer import Device, ObjectIdentifier, Point
 
     class Controller:
         label = "BACnet/IP"
@@ -487,7 +487,7 @@ def test_live_selection_loads_properties_and_enter_writes_only_verified_values()
         scans = []
 
         async def scan_points(self, device, publish, *, report_progress=None):
-            from bs_scout.bacnet.reader import PointScan
+            from bn_scout.bacnet.reader import PointScan
 
             self.scans.append(device.instance)
             return PointScan((point,), 1)
@@ -598,8 +598,8 @@ def test_device_identity_edit_rekeys_the_tree_and_long_values_wrap(monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QLineEdit, QMessageBox
 
-    from bs_scout.changes import Setting
-    from bs_scout.explorer import Device, ObjectIdentifier, Point
+    from bn_scout.changes import Setting
+    from bn_scout.explorer import Device, ObjectIdentifier, Point
 
     class Controller:
         label = "BACnet/IP"
@@ -675,8 +675,8 @@ def test_binary_dropdown_writes_only_an_explicitly_confirmed_state():
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QComboBox
 
-    from bs_scout.changes import Setting
-    from bs_scout.explorer import Device, ObjectIdentifier, Point
+    from bn_scout.changes import Setting
+    from bn_scout.explorer import Device, ObjectIdentifier, Point
 
     class Controller:
         value = 0
@@ -746,8 +746,8 @@ def test_mstp_status_probe_yields_to_foreground_point_scan(tmp_path, monkeypatch
     from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QInputDialog
 
-    from bs_scout.bacnet.reader import PointScan
-    from bs_scout.explorer import Device
+    from bn_scout.bacnet.reader import PointScan
+    from bn_scout.explorer import Device
 
     entered = Event()
     closing = Event()
@@ -812,7 +812,7 @@ def test_mstp_status_probe_yields_to_foreground_point_scan(tmp_path, monkeypatch
 def test_mstp_status_marks_two_misses_offline_and_recovers(tmp_path):
     from PySide6.QtCore import QSettings
 
-    from bs_scout.explorer import Device
+    from bn_scout.explorer import Device
 
     class Controller:
         online = False
@@ -851,8 +851,8 @@ def test_mstp_status_probes_the_shared_router_and_its_stations_independently(tmp
 
     from PySide6.QtCore import QSettings
 
-    from bs_scout.bacnet.ip import IPAdapter, IPConnection
-    from bs_scout.explorer import Device
+    from bn_scout.bacnet.ip import IPAdapter, IPConnection
+    from bn_scout.explorer import Device
 
     class Controller(IPAdapter):
         unreachable = set()
@@ -896,9 +896,9 @@ def test_inline_multiwrite_shows_actual_values_and_lists_failed_targets(tmp_path
     from PySide6.QtCore import QSettings, Qt
     from PySide6.QtWidgets import QLineEdit
 
-    from bs_scout.changes import Rejected, Setting
-    from bs_scout.explorer import Device, ObjectIdentifier, Point
-    from bs_scout.ui.property_editor import VALUE_ACTIONS_ROLE, value_action_rects
+    from bn_scout.changes import Rejected, Setting
+    from bn_scout.explorer import Device, ObjectIdentifier, Point
+    from bn_scout.ui.property_editor import VALUE_ACTIONS_ROLE, value_action_rects
 
     class Controller:
         values = {1: 20.0, 2: 25.0, 3: 30.0}
@@ -1017,8 +1017,8 @@ def test_two_devices_share_matching_points_and_can_multiwrite_states(
     from PySide6.QtCore import QSettings, Qt
     from PySide6.QtWidgets import QComboBox
 
-    from bs_scout.changes import Setting
-    from bs_scout.explorer import Device, ObjectIdentifier, Point
+    from bn_scout.changes import Setting
+    from bn_scout.explorer import Device, ObjectIdentifier, Point
 
     class Controller:
         values = {1: initial[0], 2: initial[1]}
@@ -1086,10 +1086,10 @@ def test_binary_output_priority_controls_keep_effective_state_and_clear_slot(tmp
     from PySide6.QtCore import QSettings, QTimer, Qt
     from PySide6.QtWidgets import QDialogButtonBox
 
-    from bs_scout.changes import Setting
-    from bs_scout.explorer import Device, ObjectIdentifier, Point
-    from bs_scout.ui.priority_dialog import PriorityDialog
-    from bs_scout.ui.property_editor import VALUE_ACTIONS_ROLE, VALUE_PRIORITY_ROLE, value_action_rects
+    from bn_scout.changes import Setting
+    from bn_scout.explorer import Device, ObjectIdentifier, Point
+    from bn_scout.ui.priority_dialog import PriorityDialog
+    from bn_scout.ui.property_editor import VALUE_ACTIONS_ROLE, VALUE_PRIORITY_ROLE, value_action_rects
 
     class Controller:
         def __init__(self):
@@ -1234,10 +1234,10 @@ def test_binary_output_priority_controls_keep_effective_state_and_clear_slot(tmp
 def test_priority_popup_prefills_analog_value_and_validates_unnamed_multistate_values():
     from dataclasses import replace
 
-    from bs_scout.changes import Setting, Target
-    from bs_scout.explorer import Device, ObjectIdentifier, Point
-    from bs_scout.ui.priority_dialog import PriorityDialog
-    from bs_scout.ui.property_editor import VALUE_PRIORITY_ROLE
+    from bn_scout.changes import Setting, Target
+    from bn_scout.explorer import Device, ObjectIdentifier, Point
+    from bn_scout.ui.priority_dialog import PriorityDialog
+    from bn_scout.ui.property_editor import VALUE_PRIORITY_ROLE
 
     app = QApplication.instance() or QApplication([])
     device = Device(1, "Fixture controller", ())
@@ -1300,10 +1300,10 @@ def test_priority_popup_prefills_analog_value_and_validates_unnamed_multistate_v
 def test_priority_popup_summarizes_selected_points_and_keeps_eye_after_priority():
     from PySide6.QtWidgets import QComboBox, QLabel
 
-    from bs_scout.changes import Setting, Target
-    from bs_scout.explorer import Device, ObjectIdentifier, Point
-    from bs_scout.ui.priority_dialog import PriorityDialog
-    from bs_scout.ui.property_editor import VALUE_ACTIONS_ROLE
+    from bn_scout.changes import Setting, Target
+    from bn_scout.explorer import Device, ObjectIdentifier, Point
+    from bn_scout.ui.priority_dialog import PriorityDialog
+    from bn_scout.ui.property_editor import VALUE_ACTIONS_ROLE
 
     app = QApplication.instance() or QApplication([])
     window = ExplorerWindow()
@@ -1343,7 +1343,7 @@ def test_template_picker_uses_tree_labels_and_read_only_values():
     from PySide6.QtCore import QTimer, Qt
     from PySide6.QtWidgets import QCheckBox, QDialogButtonBox, QPushButton, QTableWidget
 
-    from bs_scout.explorer import ObjectIdentifier, Point
+    from bn_scout.explorer import ObjectIdentifier, Point
 
     app = QApplication.instance() or QApplication([])
     window = ExplorerWindow()

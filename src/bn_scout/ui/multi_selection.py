@@ -3,7 +3,7 @@
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QIcon, QPainter, QPainterPath, QPen, QPixmap
 
-from bs_scout.changes import property_units
+from bn_scout.changes import property_units
 
 
 def selected_value(prop):

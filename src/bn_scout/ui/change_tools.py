@@ -12,13 +12,14 @@ from PySide6.QtWidgets import (
     QLabel, QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
-from bs_scout.changes import Change, Target, read_targets, verify_changes
-from bs_scout.project import write_json
-from bs_scout.templates import (
+from bn_scout import APP_NAME, LEGACY_APP_NAME
+from bn_scout.changes import Change, Target, read_targets, verify_changes
+from bn_scout.project import write_json
+from bn_scout.templates import (
     Template, compare_template, list_templates, make_template, put_template, read_profile, template_value_property,
 )
-from bs_scout.ui.device_tree import TREE_ITEM_PADDING
-from bs_scout.ui.property_editor import state_choices
+from bn_scout.ui.device_tree import TREE_ITEM_PADDING
+from bn_scout.ui.property_editor import state_choices
 
 
 def property_label(target):
@@ -30,7 +31,12 @@ class ChangeTools:
     def __init__(self, window):
         self.window = window
         location = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
-        self.library = Path(location) / "templates.sqlite3"
+        directory = Path(location)
+        self.library = directory / "templates.sqlite3"
+        if directory.name == APP_NAME and not self.library.exists():
+            legacy_library = directory.with_name(LEGACY_APP_NAME) / self.library.name
+            if legacy_library.is_file():
+                self.library = legacy_library
 
     def select_targets(self):
         window = self.window
@@ -46,7 +52,7 @@ class ChangeTools:
         if len(roots) == 1:
             item = roots[0]
             device = window.device_for(item)
-            from bs_scout.explorer import Point, ObjectIdentifier
+            from bn_scout.explorer import Point, ObjectIdentifier
             return ((device, Point(ObjectIdentifier("device", device.instance), device.name, "")),)
         inventories = [
             {point.identifier: point for point in window.points_for(root)}
@@ -425,7 +431,7 @@ class ChangeTools:
             self.warn(str(error))
 
     def warn(self, text):
-        QMessageBox.information(self.window, "BS-Scout", text)
+        QMessageBox.information(self.window, APP_NAME, text)
 
     def table(self, title, columns, rows, *, note="", accept=None, fixed_columns=0, center_values=False,
               dismiss=QDialogButtonBox.StandardButton.Close):
