@@ -4,14 +4,14 @@ BACnet Scout (BN-Scout) is a local desktop tool for exploring BACnet networks, d
 
 ## Downloads
 
-Current preview · `v0.1.0-preview.5`
+Current preview · `v0.1.0-preview.6`
 
-- [Download macOS (Apple Silicon)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.5/BS-Scout-v0.1.0-preview.5-macos-arm64.zip)
-- [Download Windows (x64)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.5/BS-Scout-v0.1.0-preview.5-windows-x64.zip)
+- [Download macOS (Apple Silicon)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.6/BN-Scout-v0.1.0-preview.6-macos-arm64.zip)
+- [Download Windows (x64)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.6/BN-Scout-v0.1.0-preview.6-windows-x64.zip)
 
 [View all releases](https://github.com/bastoolworks/bn-scout/releases)
 
-Extract the ZIP and open the app inside. Preview 5 was published under the previous name, so its app is labelled `BS-Scout.app` on macOS and `BS-Scout.exe` on Windows.
+Extract the ZIP, then open `BN-Scout.app` on macOS or run `BN-Scout.exe` from the extracted Windows folder.
 
 ## Capabilities
 
@@ -80,7 +80,7 @@ The macOS output is `dist/BN-Scout.app`. On Windows, the expected output is `dis
 From an authenticated GitHub CLI session with repository write access, run the workflow on `main` with a new preview tag.
 
 ```sh
-gh workflow run desktop-release.yml --repo bastoolworks/bn-scout --ref main -f tag=v0.1.0-preview.6
+gh workflow run desktop-release.yml --repo bastoolworks/bn-scout --ref main -f tag=v0.1.0-preview.7
 ```
 
 The same command works from an SSH terminal with `gh` installed and authenticated. Pushes do not trigger a release. The workflow tests and builds on Windows x64 and Apple Silicon macOS, launches the extracted packages in offline demo mode, then attaches the ZIPs and SHA-256 checksums to a [GitHub prerelease](https://github.com/bastoolworks/bn-scout/releases). Use a new tag for each preview. Check the release notes for signing status and hardware coverage.
