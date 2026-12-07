@@ -1,7 +1,9 @@
 """Launch the desktop application."""
 
 import argparse
+from importlib.resources import files
 
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from bn_scout import APP_NAME
@@ -15,6 +17,8 @@ def main() -> int:
     args = parser.parse_args()
     app = QApplication([])
     app.setApplicationName(APP_NAME)
+    icon = QIcon(str(files("bn_scout").joinpath("assets", "icon.svg")))
+    app.setWindowIcon(icon)
     app.setStyle("Fusion")
     app.setStyleSheet("""
         QMainWindow { background: #f6f7f8; color: #22262a; }
@@ -35,7 +39,11 @@ def main() -> int:
     window.show()
     if args.smoke_test:
         app.processEvents()
-        loaded = window.isVisible() and window.tree.topLevelItemCount() > 0
+        loaded = (
+            window.isVisible()
+            and window.tree.topLevelItemCount() > 0
+            and not window.windowIcon().pixmap(32, 32).isNull()
+        )
         window.close()
         return 0 if loaded else 1
     return app.exec()
