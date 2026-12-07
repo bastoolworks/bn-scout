@@ -1,5 +1,7 @@
 # BACnet Scout
 
+<img src="src/bn_scout/assets/icon.svg" alt="BN-Scout app icon" width="112" height="112">
+
 BACnet Scout (BN-Scout) is a local desktop tool for exploring BACnet networks, diagnosing building systems and commissioning controllers.
 
 ## Downloads
@@ -67,10 +69,18 @@ Run the automated suite without a BACnet network.
 python -m pytest -q
 ```
 
-For headless testing, set `QT_QPA_PLATFORM=offscreen` in your shell before running pytest. Build a development bundle on the target OS.
+For headless testing, set `QT_QPA_PLATFORM=offscreen` in your shell before running pytest. Build on the target OS.
+
+**macOS**
 
 ```sh
-python -m PyInstaller --noconfirm --windowed --name BN-Scout --paths src src/bn_scout/__main__.py
+python -m PyInstaller --noconfirm --windowed --name BN-Scout --paths src --collect-data bn_scout --icon assets/app.icns src/bn_scout/__main__.py
+```
+
+**Windows**
+
+```powershell
+python -m PyInstaller --noconfirm --windowed --name BN-Scout --paths src --collect-data bn_scout --icon assets/app.ico src/bn_scout/__main__.py
 ```
 
 The macOS output is `dist/BN-Scout.app`. On Windows, the expected output is `dist/BN-Scout/BN-Scout.exe`. Keep the Windows output folder together.

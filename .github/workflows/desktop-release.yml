@@ -47,8 +47,10 @@ jobs:
         include:
           - runner: windows-2025
             platform: windows-x64
+            icon: assets/app.ico
           - runner: macos-15
             platform: macos-arm64
+            icon: assets/app.icns
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:
@@ -66,7 +68,7 @@ jobs:
           python -m pip install -e ".[test,package]"
           python -m pytest -q
       - name: Build the desktop app
-        run: python -m PyInstaller --noconfirm --windowed --name BN-Scout --paths src src/bn_scout/__main__.py
+        run: python -m PyInstaller --noconfirm --windowed --name BN-Scout --paths src --collect-data bn_scout --icon ${{ matrix.icon }} src/bn_scout/__main__.py
       - name: Zip and launch the macOS package
         if: runner.os == 'macOS'
         shell: bash
@@ -78,6 +80,7 @@ jobs:
           ditto -c -k package "$ARCHIVE"
           ditto -x -k "$ARCHIVE" extracted
           cmp LICENSE extracted/LICENSE
+          cmp assets/app.icns extracted/BN-Scout.app/Contents/Resources/app.icns
           codesign --verify --deep --strict extracted/BN-Scout.app
           extracted/BN-Scout.app/Contents/MacOS/BN-Scout --smoke-test
       - name: Zip and launch the Windows package
