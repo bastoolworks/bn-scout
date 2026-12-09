@@ -27,13 +27,16 @@ Extract the ZIP, then open `BN-Scout.app` on macOS or run `BN-Scout.exe` from th
 ## How to use
 
 - **BACnet/IP** — Choose **Connect → BACnet/IP** and select the local IPv4 interface. Use UDP port `47808` unless the network uses a different one. Enter a router address to focus discovery on that router and its advertised networks.
+  If a known routed MS/TP station does not answer discovery, enter its `network:MAC` in **MS/TP station to check**. BN-Scout reads the device instance at that station through the router.
 - **Direct MS/TP** — Choose **Connect → Direct MS/TP**, select the USB RS-485 adapter’s serial port, match the trunk baud rate and use a free client MAC within the trunk’s Max Master setting.
   The PC MAC defaults to 0 for a new connection. If station 0 is occupied, choose another free MAC.
   Devices reached through a discovered router appear beneath it.
 
 **Connect** starts discovery. Expand a device to load its points or select **Update** to reread the current selection. Double-click a point name to open its properties. Use the eye icon to inspect differing values in a multi-selection. For a commandable value, open **…** to inspect the priority array and choose a slot. The default write priority is 16.
 
-**Create template** previews the settings captured from the selected device. **Templates** previews changes against live targets before applying differing values. **File → Save Project** stores discovery results and connection details in a `.bnscout` file. Existing `.bsscout` projects still open.
+**Create template** reads live settings from the selected device and shows them before you choose what to capture. Enter a new name or choose an existing template to replace after review. In **Templates**, use **View template** to inspect saved settings or **Apply to selection** to compare with live devices. Tick **Include** for the preview rows to write. Each tick applies to the eligible differences on that row across the selected devices. **File → Save Project** stores discovery results and connection details in a `.bnscout` file. Existing `.bsscout` projects still open.
+
+Right-click a point or use the trend icon beside its **Present value** to add it to **Monitoring**. Tick **Trend** for each series to plot and press **Delete** to remove selected rows. Hover over the plot for sampled values, drag horizontally to move through history, and scroll or use **+** and **−** to zoom. Use **Select range** and drag across the chart to zoom to that period. **Fit timeline** shows all history, and **Reset view** or a double-click returns to the latest five minutes. **Settings → Monitoring sample time** sets the interval for live values and trend history, with a default of five seconds. Saving a project keeps the monitored points and Trend selections. Reconnect after opening the project to start a new trend history. Closing a populated tab asks before clearing the current session. Use **View → Monitoring** to reopen it.
 
 ## Contributing
 

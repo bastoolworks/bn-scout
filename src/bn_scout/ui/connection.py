@@ -31,6 +31,9 @@ class IPDialog(QDialog):
         self.router.setPlaceholderText("Optional IPv4 address")
         self.low = self.number(0, 4194302, 0)
         self.high = self.number(0, 4194302, 4194302)
+        self.mstp_station = QLineEdit()
+        self.mstp_station.setPlaceholderText("Optional network:MAC, e.g. 32:14")
+        self.mstp_station.setToolTip("Check a known routed MS/TP station that may not answer discovery.")
         self.error = QLabel()
         self.error.setWordWrap(True)
         form.addRow("Local IPv4", self.interface)
@@ -38,6 +41,7 @@ class IPDialog(QDialog):
         form.addRow("BACnet router", self.router)
         form.addRow("First device instance", self.low)
         form.addRow("Last device instance", self.high)
+        form.addRow("MS/TP station to check", self.mstp_station)
         form.addRow(self.error)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Connect")
@@ -50,6 +54,7 @@ class IPDialog(QDialog):
             self.router.setText(str(saved.router) if saved.router else "")
             self.low.setValue(saved.low)
             self.high.setValue(saved.high)
+            self.mstp_station.setText(saved.mstp_station)
 
     @staticmethod
     def number(minimum, maximum, value):
@@ -64,7 +69,8 @@ class IPDialog(QDialog):
             router = self.router.text().strip()
             self.connection = IPConnection(
                 IPv4Interface(address or ""), self.port.value(),
-                IPv4Address(router) if router else None, self.low.value(), self.high.value()
+                IPv4Address(router) if router else None, self.low.value(), self.high.value(),
+                mstp_station=self.mstp_station.text().strip(),
             )
         except ValueError as error:
             self.error.setText(str(error))
@@ -86,7 +92,7 @@ class SerialDialog(QDialog):
         for rate in BAUD_RATES:
             self.baud.addItem(str(rate), rate)
         self.baud.setCurrentText("38400")
-        self.baud.setToolTip("Match the baud rate configured on the MS/TP trunk.")
+        self.baud.setToolTip("BN-Scout sets this baud rate when it opens the port. Match the MS/TP trunk.")
         self.mac = QLineEdit("0")
         self.mac.setPlaceholderText("Unused station MAC (0–127)")
         self.mac.setToolTip("Use a station MAC that is free on the MS/TP trunk.")

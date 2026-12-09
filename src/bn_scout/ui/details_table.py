@@ -71,7 +71,7 @@ class DetailsTable(QTableWidget):
         actions = index.data(VALUE_ACTIONS_ROLE) if index.column() == 1 else None
         if actions:
             action_name = {Qt.Key.Key_Return: "priority", Qt.Key.Key_Enter: "priority",
-                           Qt.Key.Key_Space: "individual"}.get(event.key())
+                           Qt.Key.Key_Space: "individual", Qt.Key.Key_M: "monitor"}.get(event.key())
             for action in actions:
                 if action[0] == action_name:
                     self.value_action_requested.emit(*action)

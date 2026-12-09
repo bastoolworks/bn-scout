@@ -189,7 +189,7 @@ class DemoAdapter:
         if device != self.device or point not in device.points:
             raise ValueError("Point is outside the demo project.")
         reading = (
-            Property("Present value", 18.5, "°C")
+            Property("Present value", 18.5, "°C", "present-value")
             if point.identifier.object_type == "analog-input"
             else Property("Present value", 1, identifier="present-value", states=("Stopped", "Running"))
         )
@@ -199,3 +199,9 @@ class DemoAdapter:
             Property("Description", point.description),
             reading,
         )
+
+    async def read_present_values(self, selection, publish):
+        original_points = {point.identifier: point for point in self.device.points}
+        for index, (_, point, _) in enumerate(selection):
+            properties = await self.read_properties(self.device, original_points[point.identifier])
+            publish((index, next(prop for prop in properties if prop.identifier == "present-value")))

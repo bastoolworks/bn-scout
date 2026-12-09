@@ -138,13 +138,14 @@ async def verify_changes(adapter, changes, publish, *, validate=None):
     return tuple(results)
 
 
-async def verify_change(adapter, client, change):
-    current = await adapter.read_setting(client, change.target)
+async def verify_change(adapter, client, change, *, read_current=None, read_after=None):
+    read_current = read_current if read_current is not None else adapter.read_setting
+    current = await read_current(client, change.target)
     if not current.compatible(change.old) or current.value != change.old.value:
         return Outcome(change, "Review again", current, "Value or type changed since preview.")
     if current.value == change.new.value:
         return Outcome(change, "Unchanged", current)
-    return await write_and_verify(adapter, client, change)
+    return await write_and_verify(adapter, client, change, read_current=read_after or read_current)
 
 
 def property_units(units):
@@ -213,7 +214,7 @@ async def command_priority_values(adapter, entries, requested, publish):
                 publish((target, None, str(error) or type(error).__name__))
 
 
-async def write_and_verify(adapter, client, change):
+async def write_and_verify(adapter, client, change, *, read_current=None):
     lost_reply = False
     try:
         await adapter.write_setting(client, change.target, change.new)
@@ -230,7 +231,8 @@ async def write_and_verify(adapter, client, change):
         target = replace(target, device=device,
                          point=replace(target.point, identifier=replace(target.point.identifier, instance=instance)))
     try:
-        actual = await adapter.read_setting(client, target)
+        reader = read_current if read_current is not None else adapter.read_setting
+        actual = await reader(client, target)
     except (TimeoutError, OSError, ValueError, Rejected) as error:
         return Outcome(change, "Unverified", detail=str(error))
     if actual.compatible(change.new) and actual.value == change.new.value:

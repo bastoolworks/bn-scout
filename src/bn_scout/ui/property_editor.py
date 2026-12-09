@@ -14,6 +14,12 @@ VALUE_ACTIONS_ROLE = Qt.ItemDataRole.UserRole + 1
 VALUE_PRIORITY_ROLE = Qt.ItemDataRole.UserRole + 2
 
 
+def paint_monitor_icon(painter, rect, color):
+    left, bottom = rect.center().x() - 6, rect.center().y() + 5
+    for offset, height in enumerate((4, 8, 6, 11)):
+        painter.fillRect(left + 4 * offset, bottom - height, 2, height, color)
+
+
 def value_action_rects(rect, actions):
     width = 23
     left = rect.right() + 1 - 3 - width * len(actions)
@@ -74,6 +80,8 @@ class PropertyEditor(QStyledItemDelegate):
         for (name, _), rect in zip(actions, rects):
             if name == "priority":
                 painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "…")
+            elif name == "monitor":
+                paint_monitor_icon(painter, rect, color)
             else:
                 eye_icon(color).paint(painter, rect.adjusted(3, 2, -3, -2))
         painter.restore()

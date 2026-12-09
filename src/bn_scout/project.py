@@ -14,10 +14,29 @@ from bn_scout.templates import Template
 
 
 @dataclass(frozen=True)
+class MonitoringSelection:
+    device_instance: int
+    device_address: str
+    point: ObjectIdentifier
+    trend: bool = True
+
+    @classmethod
+    def load(cls, row):
+        selection = cls(**(row | {"point": ObjectIdentifier(**row["point"])}))
+        if (type(selection.device_instance) is not int or not 0 <= selection.device_instance <= 4194302
+                or not isinstance(selection.device_address, str) or type(selection.trend) is not bool
+                or not isinstance(selection.point.object_type, str) or type(selection.point.instance) is not int
+                or not 0 <= selection.point.instance <= 4194302):
+            raise ValueError("Invalid monitoring selection in project.")
+        return selection
+
+
+@dataclass(frozen=True)
 class Project:
     connection: IPConnection | SerialConnection | None
     devices: tuple[Device, ...]
     templates: tuple[Template, ...] = ()
+    monitoring: tuple[MonitoringSelection, ...] = ()
 
 
 def write_json(path, data):
@@ -61,7 +80,8 @@ def connection_from_data(data):
 def save_project(path, project):
     write_json(path, {"version": 1, "connection": connection_data(project.connection),
                       "devices": [asdict(device) for device in project.devices],
-                      "templates": [template.data() for template in project.templates]})
+                      "templates": [template.data() for template in project.templates],
+                      "monitoring": [asdict(selection) for selection in project.monitoring]})
 
 
 def load_property(row):
@@ -115,4 +135,5 @@ def load_project(path):
             points.append(point)
         devices.append(replace(device, points=tuple(points)))
     templates = tuple(Template.load(row) for row in data.get("templates", []))
-    return Project(connection, tuple(devices), templates)
+    monitoring = tuple(MonitoringSelection.load(row) for row in data.get("monitoring", []))
+    return Project(connection, tuple(devices), templates, monitoring)

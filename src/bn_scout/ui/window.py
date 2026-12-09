@@ -11,7 +11,7 @@ from PySide6.QtGui import QAction, QColor, QKeySequence, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMenu, QMessageBox, QPushButton,
-    QSizePolicy, QSplitter, QStackedLayout, QStyle, QTableWidgetItem, QToolButton, QTreeWidgetItem,
+    QSizePolicy, QSplitter, QStackedLayout, QStackedWidget, QStyle, QTabBar, QTableWidgetItem, QToolButton, QTreeWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -21,14 +21,16 @@ from bn_scout.bacnet.reader import DeviceProperties
 from bn_scout.bacnet.serial import SerialAdapter
 from bn_scout.changes import Target, command_priority_values, parse_device_instance, write_selected, write_value
 from bn_scout.explorer import BINARY_OBJECT_TYPES, DemoAdapter, Device, Point, Property, binary_state_labels
-from bn_scout.project import Project, connection_data, connection_from_data, load_project, save_project
+from bn_scout.project import MonitoringSelection, Project, connection_data, connection_from_data, load_project, save_project
 from bn_scout.ui.change_tools import ChangeTools
 from bn_scout.ui.connection import IPDialog, SerialDialog
 from bn_scout.ui.details_table import DetailsTable
 from bn_scout.ui.device_tree import (
     DOWNSTREAM_COUNT_ROLE, TREE_ITEM_PADDING, DeviceDelegate, DeviceTree, device_details, routing, station_details,
 )
+from bn_scout.ui.errors import ErrorsPane, inventory_errors
 from bn_scout.ui.multi_selection import common_entries, selected_value
+from bn_scout.ui.monitoring import MonitoringPane
 from bn_scout.ui.operation import Operation
 from bn_scout.ui.priority_dialog import PriorityDialog
 from bn_scout.ui.property_editor import VALUE_ACTIONS_ROLE, VALUE_PRIORITY_ROLE, PropertyEditor
@@ -71,6 +73,10 @@ class ExplorerWindow(QMainWindow):
         self.dirty = False
         self.demo = False
         self.project_templates = {}
+        self.scan_error = ""
+        self.error_timer = QTimer(self)
+        self.error_timer.setSingleShot(True)
+        self.error_timer.timeout.connect(self.update_errors)
 
         self.capture_button = QPushButton("Create template")
         self.library_button = QPushButton("Templates")
@@ -106,9 +112,6 @@ class ExplorerWindow(QMainWindow):
         self.details.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.details.verticalHeader().hide()
 
-        actions = QHBoxLayout()
-        actions.addWidget(self.capture_button)
-        actions.addStretch()
         tree_pane = QWidget()
         tree_layout = QVBoxLayout(tree_pane)
         tree_layout.setContentsMargins(0, 0, 0, 0)
@@ -117,22 +120,34 @@ class ExplorerWindow(QMainWindow):
         self.tree_filter.textChanged.connect(self.filter_tree)
         tree_layout.addWidget(self.tree_filter)
         tree_layout.addWidget(self.tree)
-        selection_actions = QHBoxLayout()
-        for label, action in (("Select visible", self.select_visible), ("Clear selection", self.tree.clearSelection)):
-            button = QPushButton(label)
-            button.clicked.connect(action)
-            selection_actions.addWidget(button)
-        tree_layout.addLayout(selection_actions)
+        self.clear_tree_button = QPushButton("Clear tree")
+        self.clear_tree_button.clicked.connect(self.clear_tree)
+        tree_layout.addWidget(self.clear_tree_button)
         tree_layout.addWidget(self.selection_count)
         detail_pane = QWidget()
         pane = QVBoxLayout(detail_pane)
-        heading = QHBoxLayout()
+        heading = self.details_header = QHBoxLayout()
         heading.addWidget(self.details_heading)
+        self.detail_tabs = QTabBar()
+        self.detail_tabs.setTabsClosable(True)
+        self.detail_tabs.addTab("")
+        for side in (QTabBar.ButtonPosition.LeftSide, QTabBar.ButtonPosition.RightSide):
+            self.detail_tabs.setTabButton(0, side, None)
+        self.detail_tabs.hide()
+        heading.addWidget(self.detail_tabs)
         heading.addWidget(self.update_button)
         heading.addStretch()
+        heading.addWidget(self.capture_button)
         pane.addLayout(heading)
-        pane.addWidget(self.details, stretch=1)
-        pane.addLayout(actions)
+        self.detail_pages = QStackedWidget()
+        self.detail_pages.addWidget(self.details)
+        self.monitoring = MonitoringPane()
+        self.monitoring.selection_changed.connect(self.monitoring_changed)
+        self.monitoring.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.detail_pages.addWidget(self.monitoring)
+        self.detail_tabs.currentChanged.connect(self.set_detail_page)
+        self.detail_tabs.tabCloseRequested.connect(self.close_monitoring)
+        pane.addWidget(self.detail_pages, stretch=1)
 
         splitter = QSplitter()
         splitter.addWidget(tree_pane)
@@ -178,7 +193,18 @@ class ExplorerWindow(QMainWindow):
         self.scan_panel.setFixedHeight(max(self.scan_cancel_button.sizeHint().height(),
                                            self.scan_status.fontMetrics().height() + 8))
         layout.addWidget(self.scan_panel)
-        layout.addWidget(splitter, stretch=1)
+        self.explorer_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.explorer_splitter.addWidget(splitter)
+        self.errors_pane = ErrorsPane()
+        self.explorer_splitter.addWidget(self.errors_pane)
+        self.explorer_splitter.setChildrenCollapsible(False)
+        self.explorer_splitter.setStretchFactor(0, 1)
+        self.explorer_splitter.setStretchFactor(1, 0)
+        self.errors_height = 145
+        self.errors_pane.hide()
+        self.errors_pane.close_requested.connect(lambda: self.show_errors(False))
+        self.errors_pane.refresh_requested.connect(self.refresh_errors)
+        layout.addWidget(self.explorer_splitter, stretch=1)
         self.setCentralWidget(central)
 
         file_menu = self.menuBar().addMenu("File")
@@ -191,9 +217,19 @@ class ExplorerWindow(QMainWindow):
         save_as_action = file_menu.addAction("Save As…", lambda: self.save_project(save_as=True))
         save_as_action.setShortcuts(QKeySequence.StandardKey.SaveAs)
 
-        dev_menu = self.menuBar().addMenu("Dev")
-        self.open_demo_action = dev_menu.addAction("Open Demo", self.open_demo)
-        dev_menu.addAction("MS/TP status interval…", self.configure_status_interval)
+        view_menu = self.menuBar().addMenu("View")
+        view_menu.addAction("Monitoring", self.show_monitoring)
+        self.errors_action = view_menu.addAction("Errors")
+        self.errors_action.setCheckable(True)
+        self.errors_action.toggled.connect(self.show_errors)
+        settings_menu = self.menuBar().addMenu("Settings")
+        self.open_demo_action = settings_menu.addAction("Open Demo", self.open_demo)
+        settings_menu.addAction("MS/TP status interval…", self.configure_status_interval)
+        settings_menu.addAction("Monitoring sample time…", self.configure_monitor_interval)
+        self.monitor_timer = QTimer(self)
+        interval = self.settings.value("monitoring/sample-seconds", 5, type=int)
+        self.monitor_timer.setInterval(1000 * (interval if 1 <= interval <= 3600 else 5))
+        self.monitor_timer.timeout.connect(self.sample_monitoring)
         self.status_timer = QTimer(self)
         self.status_timer.timeout.connect(self.check_mstp_status)
         interval = self.settings.value("mstp/status-interval", 10, type=int)
@@ -220,7 +256,8 @@ class ExplorerWindow(QMainWindow):
         self.edit_selection_action = QAction("Edit selection…", self.tree)
         self.edit_selection_action.triggered.connect(self.change_tools.edit)
         self.tree.addAction(self.edit_selection_action)
-        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self.tree_context_menu)
         self.capture_button.clicked.connect(self.change_tools.capture)
         self.library_button.clicked.connect(self.change_tools.show_library)
         self.new_project()
@@ -230,6 +267,34 @@ class ExplorerWindow(QMainWindow):
         self.pause_status_check()
         if self.job is not None:
             self.job.cancel()
+
+    def show_errors(self, visible):
+        if visible == self.errors_pane.isHidden():
+            if visible:
+                self.errors_pane.show()
+                self.explorer_splitter.setSizes([self.explorer_splitter.height() - self.errors_height,
+                                                 self.errors_height])
+            else:
+                self.errors_height = self.explorer_splitter.sizes()[1] or self.errors_height
+                self.errors_pane.hide()
+        with QSignalBlocker(self.errors_action):
+            self.errors_action.setChecked(visible)
+
+    def refresh_errors(self):
+        if self.live is not None:
+            self.discover()
+        else:
+            self.update_errors()
+
+    def update_errors(self):
+        # Wait for discovery to reconcile old sightings with the new scan.
+        if self.job is not None and self.job.kind in {"discover", "refresh"}:
+            return
+        errors = inventory_errors((self.device_for(item), item.text(1)) for item in self.devices.values())
+        if self.scan_error:
+            errors["scan"] = self.scan_error
+        if self.errors_pane.set_errors(errors):
+            self.show_errors(True)
 
     def can_replace_project(self):
         if self.job is not None and self.job.writing:
@@ -251,15 +316,27 @@ class ExplorerWindow(QMainWindow):
             self.reset_project()
 
     def reset_project(self):
-        self.invalidate_read()
         self.project_path = None
         self.saved_connection = None
         self.dirty = False
-        self.demo = False
         self.project_templates = {}
+        self.reset_inventory()
+
+    def clear_tree(self):
+        if self.job is not None or not self.devices:
+            return
+        self.dirty = self.dirty or not self.demo
+        self.reset_inventory()
+
+    def reset_inventory(self):
+        self.invalidate_read()
+        self.reset_monitoring()
+        self.demo = False
         self.setWindowTitle(APP_NAME)
         self.live = None
         self.devices.clear()
+        self.scan_error = ""
+        self.errors_pane.set_errors({})
         self.status_misses.clear()
         self.pending_expansion.clear()
         self.loaded_devices.clear()
@@ -269,12 +346,13 @@ class ExplorerWindow(QMainWindow):
         self.pending_property_read = False
         self.multi_items = ()
         self.multi_ready = False
-        self.tree.clear()
+        with QSignalBlocker(self.tree):
+            self.tree.clear()
         self.tree_filter.clear()
         self.scan_status.clear()
         self.scan_status.setProperty("failed", False)
         self.details.setRowCount(0)
-        self.details_heading.setText("Untitled project")
+        self.set_details_heading(self.project_path.stem if self.project_path else "Untitled project")
         self.status.clear()
         self.update_actions()
 
@@ -311,7 +389,8 @@ class ExplorerWindow(QMainWindow):
             root = self.add_device(device, "Unknown")
             for point in device.points:
                 self.add_point(root, point)
-        self.details_heading.setText(path.stem)
+        self.set_details_heading(path.stem)
+        self.restore_monitoring(project.monitoring)
         self.status.clear()
         self.update_actions()
 
@@ -332,8 +411,12 @@ class ExplorerWindow(QMainWindow):
             if device_object is not None:
                 points = (device_object, *points)
             devices.append(replace(device, points=points))
+        monitoring = tuple(MonitoringSelection(
+            entry.device.instance, entry.device.address, entry.point.identifier,
+            entry.tick.checkState() == Qt.CheckState.Checked,
+        ) for entry in self.monitoring.entries.values())
         try:
-            save_project(path, Project(self.saved_connection, tuple(devices), tuple(self.project_templates.values())))
+            save_project(path, Project(self.saved_connection, tuple(devices), tuple(self.project_templates.values()), monitoring))
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, "Could not save project", str(error))
             return False
@@ -370,14 +453,152 @@ class ExplorerWindow(QMainWindow):
             self.saved_connection = dialog.connection
             self.settings.setValue(f"connection/{kind}", json.dumps(connection_data(dialog.connection)))
             self.dirty = True
-            self.details_heading.setText(self.live.label)
+            self.set_details_heading(self.live.label)
             self.status.clear()
             self.discover()
+            if self.monitoring.entries and not self.monitor_timer.isActive():
+                self.monitor_timer.start()
 
     def update_elapsed(self):
         job = self.job
         elapsed = f"{int(monotonic() - job.started_at)} s" if job else ""
         self.scan_elapsed.setText(elapsed if job is not None and job.generation == self.generation else "")
+
+    def configure_monitor_interval(self):
+        seconds, accepted = QInputDialog.getInt(
+            self, "Monitoring sample time", "Seconds between samples", self.monitor_timer.interval() // 1000, 1, 3600
+        )
+        if accepted:
+            self.settings.setValue("monitoring/sample-seconds", seconds)
+            self.monitor_timer.setInterval(seconds * 1000)
+
+    def set_details_heading(self, text):
+        self.details_heading.setText(text)
+        self.detail_tabs.setTabText(0, text)
+
+    def set_detail_page(self, index):
+        policy = QSizePolicy.Policy.Expanding if index == 1 else QSizePolicy.Policy.Ignored
+        self.monitoring.setSizePolicy(policy, policy)
+        self.detail_pages.setCurrentIndex(index)
+        self.update_button.setVisible(index == 0)
+
+    def show_monitoring(self):
+        if self.detail_tabs.count() == 1:
+            self.detail_tabs.addTab("Monitoring")
+            self.detail_tabs.setTabButton(0, QTabBar.ButtonPosition.RightSide, self.update_button)
+            self.details_heading.hide()
+            self.detail_tabs.show()
+        self.detail_tabs.setCurrentIndex(1)
+
+    def close_monitoring(self, index=1):
+        if index != 1:
+            return
+        if self.monitoring.entries:
+            answer = QMessageBox.question(
+                self, "Close Monitoring", "Closing Monitoring will clear all monitored points and trend history. Continue?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            self.monitoring_changed()
+        self.reset_monitoring()
+
+    def reset_monitoring(self):
+        self.monitor_timer.stop()
+        if self.status_job is not None and getattr(self.status_job, "monitoring", False):
+            self.pause_status_check()
+        self.monitoring.clear()
+        self.detail_tabs.setCurrentIndex(0)
+        if self.detail_tabs.count() > 1:
+            self.detail_tabs.setTabButton(0, QTabBar.ButtonPosition.RightSide, None)
+            self.details_header.insertWidget(2, self.update_button)
+            self.detail_tabs.removeTab(1)
+        self.detail_tabs.hide()
+        self.update_button.show()
+        self.details_heading.show()
+
+    def monitoring_changed(self):
+        self.dirty = True
+
+    @staticmethod
+    def monitored_present_value(point):
+        present = next((prop for prop in point.properties if prop.identifier == "present-value"), point.present_value)
+        return present if present is not None and present.identifier == "present-value" else None
+
+    def restore_monitoring(self, selections):
+        with QSignalBlocker(self.monitoring):
+            for selection in selections:
+                root = self.devices.get((selection.device_instance, selection.device_address))
+                if root is None:
+                    continue
+                point = self.point_for(self.point_item(root, selection.point))
+                if point is not None:
+                    present = self.monitored_present_value(point) or Property("Present value", "", identifier="present-value")
+                    self.monitoring.add(self.device_for(root), point, present, trend=selection.trend, cached=True)
+        if self.monitoring.entries:
+            self.show_monitoring()
+
+    def monitoring_adapter(self):
+        adapter = self.adapter if self.demo else self.live
+        return adapter if callable(getattr(adapter, "read_present_values", None)) else None
+
+    def tree_context_menu(self, position):
+        menu = QMenu(self.tree)
+        menu.addAction(self.edit_selection_action)
+        item = self.tree.itemAt(position)
+        point = self.point_for(item)
+        if point is not None and self.monitoring_adapter() is not None:
+            if (present := self.monitored_present_value(point)) is not None:
+                menu.addAction("Add to monitoring", lambda: self.add_monitored_points((
+                    (Target(self.device_for(item), point, "present-value"), present),
+                )))
+        menu.exec(self.tree.viewport().mapToGlobal(position))
+
+    def add_monitored_points(self, entries):
+        if self.monitoring_adapter() is None:
+            return
+        for target, present in entries:
+            if target.property_id == present.identifier == "present-value":
+                self.monitoring.add(target.device, target.point, present)
+        if self.monitoring.entries:
+            self.show_monitoring()
+            if not self.monitor_timer.isActive():
+                self.monitor_timer.start()
+                self.sample_monitoring()
+
+    def sample_monitoring(self):
+        adapter = self.monitoring_adapter()
+        if (adapter is None or not self.monitoring.entries or self.job is not None or self.status_job is not None
+                or QApplication.activeModalWidget() is not None):
+            return
+        entries = tuple(self.monitoring.entries.values())
+        selection = tuple((entry.device, entry.point, entry.present) for entry in entries)
+        job = Operation(lambda publish: adapter.read_present_values(selection, publish), self,
+                        timeout=max(10, 3 * len(entries)))
+        job.discard_status = False
+        job.monitoring = True
+        job.monitor_entries = entries
+        job.monitor_pending = set(range(len(entries)))
+        job.progress.connect(self.monitor_sample_received)
+        job.failed.connect(self.monitor_sample_failed)
+        job.finished.connect(self.status_check_finished)
+        self.status_job = job
+        job.start()
+
+    @Slot(object)
+    def monitor_sample_received(self, result):
+        job = self.sender()
+        if job is self.status_job and not job.discard_status:
+            index, reading = result
+            job.monitor_pending.discard(index)
+            self.monitoring.record(job.monitor_entries[index], reading)
+
+    @Slot(str)
+    def monitor_sample_failed(self, _message):
+        job = self.sender()
+        if job is self.status_job and not job.discard_status:
+            for index in job.monitor_pending:
+                self.monitoring.record(job.monitor_entries[index], None)
 
     def configure_status_interval(self):
         current = self.status_timer.interval() // 1000 if self.status_timer.isActive() else 0
@@ -443,6 +664,7 @@ class ExplorerWindow(QMainWindow):
             self.record_device_status(root, online)
 
     def record_device_status(self, root, online):
+        self.error_timer.start(0)
         device = self.device_for(root)
         key = (device.instance, device.address)
         if online is None:
@@ -500,7 +722,12 @@ class ExplorerWindow(QMainWindow):
             complete = await adapter.scan_device_inventories(devices, publish)
             return devices, complete
 
-        self.start_operation("refresh", refresh, "Refreshing the tree…", timeout=300)
+        timeout = 300
+        if isinstance(adapter, SerialAdapter):
+            # The scans share one trunk. Allow each known device time to finish its inventory.
+            point_count = sum(self.device_for(root).point_count or 0 for root in self.devices.values())
+            timeout += 2 * point_count
+        self.start_operation("refresh", refresh, "Refreshing the tree…", timeout=timeout)
 
     def reconcile_points(self, root, scan):
         self.record_mstp_response(root)
@@ -514,6 +741,7 @@ class ExplorerWindow(QMainWindow):
         for i in reversed(range(root.childCount())):
             point = self.point_for(root.child(i))
             if point is not None and point.identifier not in keys:
+                root.point_items.pop(point.identifier, None)
                 root.takeChild(i)
         self.loaded_devices.add(key)
         self.partial_inventories.discard(key)
@@ -546,6 +774,7 @@ class ExplorerWindow(QMainWindow):
         item = self.devices.get(key)
         if item is None:
             item = QTreeWidgetItem(self.tree)
+            item.point_items = {}
             self.devices[key] = item
         else:
             previous = self.device_for(item)
@@ -557,6 +786,7 @@ class ExplorerWindow(QMainWindow):
         item.setText(1, "" if self.demo else status)
         item.setToolTip(1, f"Last seen {device.last_seen}" if device.last_seen else "No live sighting")
         self.arrange_devices()
+        self.error_timer.start(0)
         if self.tree.currentItem() is item:
             self.selection_changed(item, None, auto_read=False)
         return item
@@ -614,6 +844,7 @@ class ExplorerWindow(QMainWindow):
         self.arrange_devices()
         for item in removed:
             self.detach_device(item)
+        self.error_timer.start(0)
 
     @staticmethod
     def device_object(root):
@@ -622,12 +853,7 @@ class ExplorerWindow(QMainWindow):
 
     @staticmethod
     def point_item(root, identifier):
-        for index in range(root.childCount()):
-            row = root.child(index)
-            point = ExplorerWindow.point_for(row)
-            if point is not None and point.identifier == identifier:
-                return row
-        return None
+        return root.point_items.get(identifier)
 
     @staticmethod
     def add_point(root, point, *, previous_identifier=None):
@@ -650,6 +876,9 @@ class ExplorerWindow(QMainWindow):
         if is_self:
             root.setData(0, DEVICE_OBJECT_ROLE, point)
         else:
+            if previous_identifier is not None and previous_identifier != point.identifier:
+                root.point_items.pop(previous_identifier, None)
+            root.point_items[point.identifier] = row
             row.setText(0, point.label)
             row.setToolTip(0, f"{point.label}\n{point.description}".rstrip())
             row.setData(0, Qt.ItemDataRole.UserRole, point)
@@ -743,7 +972,7 @@ class ExplorerWindow(QMainWindow):
             )
         self.details.setRowCount(0)
         if current is not None:
-            self.details_heading.setText(current.text(0))
+            self.set_details_heading(current.text(0))
             point = self.point_for(current)
             if point is None:
                 device = self.device_for(current)
@@ -803,7 +1032,7 @@ class ExplorerWindow(QMainWindow):
 
     def render_multi_selection(self):
         self.details.setRowCount(0)
-        self.details_heading.setText(f"{len(self.multi_items)} items selected")
+        self.set_details_heading(f"{len(self.multi_items)} items selected")
         points = tuple(self.point_for(item) for item in self.multi_items)
         if any(points) and not all(points):
             return
@@ -848,6 +1077,8 @@ class ExplorerWindow(QMainWindow):
                      edit=(entries, shown) if editable and not priority_entries else None)
         if priority_entries:
             self.add_value_action("priority", priority_entries)
+        if target.property_id == "present-value" and self.monitoring_adapter() is not None:
+            self.add_value_action("monitor", entries)
         if mixed:
             self.add_value_action("individual", (label, entries))
 
@@ -859,6 +1090,10 @@ class ExplorerWindow(QMainWindow):
             if action == "priority":
                 item.setData(VALUE_PRIORITY_ROLE, self.output_priority(payload))
                 item.setToolTip("Double-click or use … to open command priorities.")
+            elif action == "monitor":
+                item.setToolTip(f"{item.toolTip()}\nUse the trend icon or press M to add Present value to monitoring.")
+            elif any(name == "monitor" for name, _ in actions):
+                item.setToolTip(f"{item.toolTip()}\nUse the eye or press Space to view individual values.")
             elif actions:
                 item.setToolTip("Use … for command priorities or the eye to view individual values.")
             else:
@@ -868,6 +1103,8 @@ class ExplorerWindow(QMainWindow):
     def open_value_action(self, action, payload):
         if action == "priority":
             self.choose_output_priority(payload)
+        elif action == "monitor":
+            self.add_monitored_points(payload)
         else:
             self.show_individual_values(*payload)
 
@@ -984,6 +1221,8 @@ class ExplorerWindow(QMainWindow):
                      point_link=point.identifier if label is not None and overview else None)
         if priority_controlled:
             self.add_value_action("priority", (edit,))
+        if prop.identifier == "present-value" and self.monitoring_adapter() is not None:
+            self.add_value_action("monitor", ((target, prop),))
 
     def property_is_editable(self, target, prop):
         point = target.point
@@ -1087,6 +1326,7 @@ class ExplorerWindow(QMainWindow):
         if name is not None:
             device = replace(device, name=name)
         self.set_device_metadata(root, device)
+        self.error_timer.start(0)
 
     def finish_inline_write(self, outcome, prop):
         root = self.cache_write_outcome(outcome, prop)
@@ -1245,23 +1485,6 @@ class ExplorerWindow(QMainWindow):
             visit(self.tree.topLevelItem(index))
         self.update_actions()
 
-    def select_visible(self):
-        current = self.tree.currentItem()
-        use_points = self.point_for(current) is not None
-        with QSignalBlocker(self.tree):
-            self.tree.clearSelection()
-            for root in self.devices.values():
-                if not self.is_visible(root):
-                    continue
-                if use_points:
-                    for index in range(root.childCount()):
-                        point = root.child(index)
-                        if self.point_for(point) is not None and self.is_visible(point):
-                            point.setSelected(True)
-                else:
-                    root.setSelected(True)
-        self.tree_selection_changed()
-
     @staticmethod
     def is_visible(item):
         while item is not None:
@@ -1279,6 +1502,8 @@ class ExplorerWindow(QMainWindow):
             if idle else QAbstractItemView.EditTrigger.NoEditTriggers
         )
         self.refresh_button.setEnabled(idle and self.live is not None)
+        self.errors_pane.refresh_button.setEnabled(idle)
+        self.clear_tree_button.setEnabled(idle and bool(self.devices))
         self.update_button.setEnabled(idle and (
             (self.live is not None and self.selected_device() is not None)
             or (self.demo and self.selected_point() is not None)
@@ -1362,7 +1587,7 @@ class ExplorerWindow(QMainWindow):
             self.scan_points_for(item)
             item.setExpanded(True)
 
-    def scan_points_for(self, item):
+    def scan_points_for(self, item, *, completed=None):
         if self.live is None or self.job is not None:
             return
         device = self.device_for(item)
@@ -1372,9 +1597,10 @@ class ExplorerWindow(QMainWindow):
         self.partial_inventories.add(key)
         self.start_operation(
             "points", lambda publish: adapter.scan_points(
-                device, publish, report_progress=lambda done, total: publish((done, total))
+                device, publish, report_progress=lambda phase, done, total: publish((phase, done, total))
             ),
-            f"Loading points from {device.name}…", timeout=180
+            f"Reading the object list from {device.name}…", timeout=max(180, 2 * (device.point_count or 0)),
+            completed=completed,
         )
         self.job.device_key = key
 
@@ -1531,27 +1757,37 @@ class ExplorerWindow(QMainWindow):
         elif job.kind == "template-capture":
             completed, total = result
             self.scan_progress.set_work(completed, total)
-            self.scan_status.setText(f"Capturing template… {completed} of {total} points checked.")
+            self.scan_status.setText(f"Reading live template values… {completed} of {total} points checked.")
         elif job.kind == "points":
             if isinstance(result, tuple):
-                self.scan_progress.set_work(*result)
+                phase, completed, total = result
+                self.scan_progress.set_work(completed, total)
+                label = "Reading object list" if phase == "inventory" else "Reading names and values"
+                self.scan_status.setText(f"{label}… {completed} of {total}")
                 return
             self.dirty = True
             root = self.devices[job.device_key]
             self.add_point(root, result)
-            job.scan_items.add(result.identifier)
-            self.scan_status.setText(f"Loading points and names… {len(job.scan_items)} objects found.")
 
     @Slot(object)
     def show_result(self, result):
         job = self.sender()
         if job.generation != self.generation:
             return
-        if job.completed is not None:
+        if job.kind == "points":
+            root = self.devices[job.device_key]
+            self.reconcile_points(root, result)
+            self.filter_tree()
+            if self.tree.currentItem() is root:
+                self.selection_changed(root, None, auto_read=False)
+            self.scan_status.setText(f"{len(result.points)} of {result.expected} objects read."
+                                     + ("" if result.complete else " Previous points retained."))
+            job.outcome = (result,)
+        elif job.completed is not None:
             if job.kind == "template-capture":
                 template, skipped = result
                 total = len(template.entries) + len(skipped)
-                self.set_operation_status(job.kind, f"Captured {len(template.entries)} of {total} point values.")
+                self.set_operation_status(job.kind, f"Read {len(template.entries)} of {total} point values.")
             elif job.kind in {"inline-write", "multi-write"}:
                 self.scan_status.clear()
             elif job.kind not in {"multi-read", "priority-read"}:
@@ -1559,13 +1795,19 @@ class ExplorerWindow(QMainWindow):
             job.outcome = (result,)
         elif job.kind == "discover":
             self.filter_tree()
-            if not result and isinstance(self.live, SerialAdapter):
-                baud = self.live.connection.baud
-                self.scan_status.setText(f"No MS/TP devices replied at {baud:,} baud. Check the baud rate, PC MAC and filters.")
+            if not result:
+                message = "No BACnet devices replied. Check the connection and discovery filters."
+                if isinstance(self.live, SerialAdapter):
+                    baud = self.live.connection.baud
+                    message = f"No MS/TP devices replied at {baud:,} baud. Check the baud rate, PC MAC and filters."
+                self.scan_status.setText(message)
+                self.scan_error = message
             else:
+                self.scan_error = ""
                 self.scan_status.setText(f"Discovery complete. {len(result)} devices responded.")
         elif job.kind == "refresh":
             devices, complete = result
+            self.scan_error = "" if devices else "No devices replied during the tree refresh."
             config = self.live.connection
             keys = {(device.instance, device.address) for device in devices}
             unrestricted = (config.low == 0 and config.high == 4194302
@@ -1577,14 +1819,6 @@ class ExplorerWindow(QMainWindow):
                 self.scan_status.setText("Tree refresh complete.")
             else:
                 self.scan_status.setText("Previous devices retained. The scan was filtered, incomplete or empty.")
-        elif job.kind == "points":
-            root = self.devices[job.device_key]
-            self.reconcile_points(root, result)
-            self.filter_tree()
-            if self.tree.currentItem() is root:
-                self.selection_changed(root, None, auto_read=False)
-            self.scan_status.setText(f"{len(result.points)} of {result.expected} objects read."
-                                + ("" if result.complete else " Previous points retained."))
         else:
             point, device = self.selected_point(), self.selected_device()
             if device is None:
@@ -1597,7 +1831,7 @@ class ExplorerWindow(QMainWindow):
                 return
             if self.live:
                 point = self.cache_point_properties(device, point, result)
-                self.details_heading.setText(point.label)
+                self.set_details_heading(point.label)
             self.details.setRowCount(0)
             for prop in result:
                 self.add_property(device, point, prop)
@@ -1633,6 +1867,8 @@ class ExplorerWindow(QMainWindow):
                     self.scan_status.clear()
                     self.scan_status.setProperty("failed", False)
                 self.set_operation_status(job.kind, f"{context}. {message}")
+                if job.kind in {"discover", "refresh"}:
+                    self.scan_error = f"{context}. {message}"
                 if job.kind in PROGRESS_OPERATIONS:
                     self.scan_status.setProperty("failed", True)
 
@@ -1644,6 +1880,7 @@ class ExplorerWindow(QMainWindow):
         self.update_elapsed()
         job.deleteLater()
         self.update_actions()
+        self.error_timer.start(0)
         if job.generation == self.generation and job.completed is not None and job.outcome is not None:
             job.completed(job.outcome[0])
         while self.job is None and self.pending_expansion:
@@ -1660,6 +1897,7 @@ class ExplorerWindow(QMainWindow):
             event.ignore()
             return
         self.status_timer.stop()
+        self.monitor_timer.stop()
         if self.status_job is not None:
             self.pause_status_check()
             self.status_job.wait()

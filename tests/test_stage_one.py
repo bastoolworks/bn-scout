@@ -8,10 +8,13 @@ import pytest
 
 from bn_scout.bacnet.ip import IPAdapter, IPConnection
 from bn_scout.bacnet.reader import ObjectReader
-from bn_scout.changes import Change, Rejected, Setting, Target, command_priority_values, verify_changes, write_selected, write_value
+from bn_scout.changes import Change, MissingProperty, Rejected, Setting, Target, command_priority_values, verify_changes, write_selected, write_value
 from bn_scout.explorer import Device, ObjectIdentifier, Point, Property
 from bn_scout.project import Project, load_project, save_project
-from bn_scout.templates import Entry, Profile, Template, compare_template, list_templates, make_template, put_template
+from bn_scout.templates import (
+    Entry, Profile, Template, compare_template, list_templates, make_template, put_template,
+    resolve_template_setting, verify_template_changes,
+)
 
 
 POINT = Point(ObjectIdentifier("analog-value", 1), "Heating setpoint", "")
@@ -20,7 +23,7 @@ SETTING = Setting(19.0, "real", "degrees-celsius")
 TEMPLATE = Template("Heating", PROFILE, (Entry(POINT.identifier, POINT.name, "relinquish-default", SETTING),))
 
 
-class Bench:
+class Bench(ObjectReader):
     def __init__(self, devices):
         self.values = {device.instance: replace(SETTING, value=value)
                        for device, value in zip(devices, (19.0, 21.0, 22.0, 23.0), strict=True)}
@@ -46,6 +49,10 @@ class Bench:
         if self.behavior.get(target.device.instance) == "offline":
             raise TimeoutError("No response")
         return self.values[target.device.instance]
+
+    async def read_template_setting(self, client, target, expected, *, check_write_mode=True):
+        assert await self._read(client, target.device, str(target.point.identifier), "object-name") == target.point.name
+        return await self.read_setting(client, target)
 
     async def read_point_selection(self, selection):
         return [(device, point, (Property("Present value", self.values[device.instance].value,
@@ -87,6 +94,204 @@ def test_template_preview_changes_only_differing_compatible_devices():
         assert len(bench.writes) == 2
 
     asyncio.run(trial())
+
+
+def test_create_template_name_picker_creates_or_confirms_replacement(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
+
+    from bn_scout.ui import change_tools
+    from bn_scout.ui.window import ExplorerWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = ExplorerWindow()
+    tools = window.change_tools
+    tools.library = tmp_path / "templates.sqlite3"
+    put_template(tools.library, TEMPLATE)
+    window.project_templates[TEMPLATE.name] = TEMPLATE
+    device = Device(21, "Source FCU", ())
+    root = window.add_device(device)
+    window.add_point(root, POINT)
+    window.tree.setCurrentItem(root)
+    window.live = object()
+    fresh = replace(TEMPLATE.entries[0], setting=replace(SETTING, value=21.0))
+    entered = TEMPLATE.name
+    answer = QMessageBox.StandardButton.Cancel
+    prompts = []
+
+    def choose(_window, _title, label, names, *, editable):
+        assert editable and names[0] == "" and TEMPLATE.name in names
+        assert "Source FCU (21)" in label
+        return entered, True
+
+    def confirm(_window, title, *_args):
+        prompts.append(title)
+        return answer
+
+    async def snapshot(_adapter, source, points, name, _publish, *, denied):
+        assert source == device and points == (POINT,) and not denied
+        return replace(TEMPLATE, name=name, entries=(fresh,)), ()
+
+    def operation(_kind, run, _status, *, timeout, completed):
+        completed(asyncio.run(run(lambda _: None)))
+
+    monkeypatch.setattr(QInputDialog, "getItem", choose)
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    monkeypatch.setattr(change_tools, "make_template", snapshot)
+    monkeypatch.setattr(window, "start_operation", operation)
+    monkeypatch.setattr(tools, "choose_points", lambda source, candidates, entries: entries)
+    monkeypatch.setattr(tools, "table", lambda *_args, **_kwargs: True)
+    try:
+        tools.capture()
+        assert list_templates(tools.library) == (TEMPLATE,)
+        answer = QMessageBox.StandardButton.Yes
+        tools.capture()
+        replaced = replace(TEMPLATE, entries=(fresh,))
+        assert list_templates(tools.library) == (replaced,)
+        assert window.project_templates[TEMPLATE.name] == replaced
+        entered = "New template"
+        tools.capture()
+        assert list_templates(tools.library) == (replaced, replace(replaced, name=entered))
+        assert prompts == ["Replace template", "Replace template"]
+    finally:
+        window.dirty = False
+        window.close()
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_template_preview_retries_missing_state_labels(recovers):
+    labels = ("Auto", "Low", "Medium", "High")
+    mode = Point(ObjectIdentifier("multi-state-value", 2), "Fan select", "")
+    expected = Setting(1, "unsigned", states=labels)
+    template = Template("Fan", PROFILE, (Entry(mode.identifier, mode.name, "present-value", expected),))
+    reads = []
+
+    class Peer(ObjectReader):
+        @asynccontextmanager
+        async def client(self):
+            yield self
+
+        async def _multiple(self, client, device, object_id, props, *, typed=()):
+            if object_id.startswith("device,"):
+                return dict(zip(props, (PROFILE.vendor, PROFILE.model, PROFILE.firmware)))
+            assert "state-text" in props and typed == ("present-value", "relinquish-default")
+            return {"object-name": mode.name, "present-value": Setting(2, "unsigned")}
+
+        async def _read(self, client, device, object_id, prop):
+            assert prop == "state-text"
+            reads.append(prop)
+            return labels if recovers and len(reads) == 2 else None
+
+        async def _setting_value(self, client, device, object_id, prop, index=None):
+            assert (prop, index) == ("priority-array", 0)
+            raise MissingProperty("Unknown property.")
+
+    changes, blocked = asyncio.run(compare_template(Peer(), template, (Device(1, "Fixture", ()),), lambda _: None))
+    assert len(reads) == 2
+    if recovers:
+        assert len(changes) == 1 and changes[0].old.states == labels and not blocked
+    else:
+        assert not changes and blocked[0].endswith("Could not verify state labels.")
+
+
+@pytest.mark.parametrize(("saved_value", "saved_labels", "live_labels", "number", "reason"), [
+    (2, ("Cooling", "Fan", "Off"), ("Heating", "Cooling", "Fan"), 3, ""),
+    (1, ("Low", "Medium", "High"), ("Auto", "Low", "Medium", "High"), 2, ""),
+    (4, ("Locally", "Off", "Occupancy", "NoOccupancy"), ("Off", "Occupancy", "NoOccupancy"), 3, ""),
+    (3, ("1Speed", "2Speeds", "3Speeds"), ("AnalogOutput4",), None, 'Saved state "3Speeds" is unavailable'),
+    (2, ("Cooling", "Fan", "Off"), ("Fan", "Cooling", "fan"), None, "ambiguous on this device"),
+    (2, ("Cooling", "", "Off"), ("Fan", "Cooling", "Off"), None, "blank or ambiguous label"),
+])
+def test_template_resolves_multi_state_labels_without_guessing(saved_value, saved_labels, live_labels, number, reason):
+    identifier = ObjectIdentifier("multi-state-value", 1)
+    target = Target(Device(1, "FCU", ()), Point(identifier, "Mode", ""), "present-value")
+    saved = Setting(saved_value, "unsigned", states=saved_labels)
+    live = Setting(1, "unsigned", states=live_labels)
+    if reason:
+        with pytest.raises(ValueError, match=reason):
+            resolve_template_setting(target, live, saved)
+    else:
+        resolved = resolve_template_setting(target, live, saved)
+        assert resolved == replace(live, value=number)
+
+
+def test_template_apply_shares_client_and_checks_profile_once_per_device():
+    devices = tuple(Device(i, f"AHU {i}", (POINT,), str(i)) for i in range(1, 5))
+    profile_reads = []
+    opened = []
+
+    class SharedBench(Bench):
+        @asynccontextmanager
+        async def client(self):
+            opened.append(1)
+            yield self
+
+        async def _multiple(self, client, device, object_id, props):
+            profile_reads.append(device.instance)
+            return await super()._multiple(client, device, object_id, props)
+
+    bench = SharedBench(devices)
+    first, second, _, wrong_profile = devices
+    targets = [Target(device, POINT, "relinquish-default") for device in (first, first, second, wrong_profile)]
+    changes = (Change(targets[0], SETTING, SETTING), Change(targets[1], SETTING, replace(SETTING, value=20.0)),
+               Change(targets[2], bench.values[second.instance], SETTING),
+               Change(targets[3], bench.values[wrong_profile.instance], SETTING))
+    results = asyncio.run(verify_template_changes(bench, TEMPLATE, changes, lambda _: None))
+    assert opened == [1] and profile_reads == [1, 2, 4]
+    assert [row.state for row in results] == ["Unchanged", "Verified", "Verified", "Unavailable"]
+    assert bench.writes == [(1, 20.0), (2, 19.0)]
+
+
+def test_template_preview_checks_rows_across_targets_and_has_movable_divider(monkeypatch):
+    from PySide6.QtCore import QTimer, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QDialogButtonBox, QSplitter
+
+    from bn_scout.ui.window import ExplorerWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = ExplorerWindow()
+    devices = tuple(Device(i, f"AHU {i}", (), str(i)) for i in range(1, 5))
+    bench = Bench(devices)
+    window.live = bench
+    second_point = replace(POINT, identifier=ObjectIdentifier("analog-value", 2))
+    changes = tuple(Change(Target(device, point, "relinquish-default"), bench.values[device.instance],
+                           replace(SETTING, value=18.0 if point is POINT else 17.0))
+                    for point in (POINT, second_point) for device in devices[:2])
+    observed = {}
+    table = window.change_tools.table
+
+    def inspect_preview():
+        dialog = app.activeModalWidget()
+        splitter = dialog.findChild(QSplitter)
+        left = splitter.widget(0)
+        observed["column"] = left.horizontalHeaderItem(0).text()
+        observed["fits"] = left.viewport().width() >= left.horizontalHeader().length()
+        splitter.setSizes([320, 510])
+        before = splitter.sizes()
+        splitter.setSizes([440, 390])
+        observed["movable"] = splitter.sizes() != before
+        left.item(1, 0).setCheckState(Qt.CheckState.Unchecked)
+        buttons = dialog.findChild(QDialogButtonBox)
+        next(button for button in buttons.buttons() if button.text() == "Write changes").click()
+
+    def run_table(title, columns, rows, **kwargs):
+        if title == "Preview changes":
+            QTimer.singleShot(0, inspect_preview)
+            return table(title, columns, rows, **kwargs)
+        observed["results"] = [row[3] for row in rows]
+
+    monkeypatch.setattr(window.change_tools, "table", run_table)
+    try:
+        window.change_tools.confirm_changes(changes, template=TEMPLATE)
+        for _ in range(100):
+            if "results" in observed:
+                break
+            QTest.qWait(25)
+        assert observed == {"column": "Include", "fits": True, "movable": True, "results": ["Verified", "Verified"]}
+        assert bench.writes == [(1, 18.0), (2, 18.0)]
+    finally:
+        window.dirty = False
+        window.close()
 
 
 def test_verification_keeps_stale_offline_and_rejected_results_visible():
@@ -166,15 +371,78 @@ def test_indexed_inventory_preserves_partial_results():
     progress = []
     scan = asyncio.run(Peer().scan_points(
         Device(1, "Fixture", ()), streamed.append,
-        report_progress=lambda done, total: progress.append((done, total)),
+        report_progress=lambda phase, done, total: progress.append((phase, done, total)),
     ))
-    assert progress == [(0, 6), (1, 6), (3, 6), (4, 6), (5, 6), (6, 6)]
+    assert progress == [
+        ("inventory", 0, 3), ("inventory", 1, 3), ("inventory", 2, 3), ("inventory", 3, 3),
+        ("details", 0, 2), ("details", 1, 2), ("details", 2, 2),
+    ]
     assert not scan.complete and scan.expected == 3
     assert [point.label for point in streamed] == [
         "AI1", "BI1", "AI1 · Supply temperature", "BI1 · Fan feedback",
     ]
     assert tuple(streamed[2:]) == scan.points
     assert [str(point.identifier) for point in scan.points] == ["analog-input,1", "binary-input,1"]
+
+
+def test_routed_ip_inventory_batches_indexed_reads_and_retries_missing_entries():
+    from bacpypes3.primitivedata import ObjectIdentifier as BACnetObjectIdentifier
+
+    reads = []
+    batches = []
+
+    class Peer:
+        async def read_property(self, address, object_id, prop, index):
+            if prop != "object-list":
+                return None
+            reads.append(index)
+            if index == 0:
+                return 18
+            assert index == 7
+            if reads.count(index) == 2:
+                return BACnetObjectIdentifier(("analog-input", index))
+
+        async def read_property_multiple(self, address, parameters):
+            object_id, refs = parameters[0]
+            if object_id != "device,1":
+                return []
+            indices = [ref.propertyArrayIndex for ref in refs]
+            batches.append(indices)
+            return [(object_id, "object-list", index, BACnetObjectIdentifier(("analog-input", index)))
+                    for index in reversed(indices) if index != 7]
+
+    adapter = IPAdapter(IPConnection(IPv4Interface("192.0.2.1/24"), 47808))
+    device = Device(1, "Fixture", (), "20:192.0.2.40@192.0.2.9")
+    scan = asyncio.run(adapter.scan_points(device, lambda _: None, client=Peer()))
+    assert scan.complete
+    assert [point.identifier.instance for point in scan.points] == list(range(1, 19))
+    assert batches == [list(range(1, 17)), [17, 18]]
+    assert reads == [0, 7, 7]
+
+
+def test_ip_point_details_group_replies_by_object_and_retry_missing_objects():
+    from bacpypes3.primitivedata import ObjectIdentifier as BACnetObjectIdentifier
+
+    requests = []
+
+    class Peer:
+        async def read_property_multiple(self, address, parameters):
+            targets = [target for target, _ in parameters]
+            requests.append(targets)
+            if len(targets) > 1:
+                targets = [targets[2], targets[0]]
+            return [(BACnetObjectIdentifier(target), "object-name", None, f"Name for {target}")
+                    for target in targets]
+
+    async def check():
+        adapter = IPAdapter(IPConnection(IPv4Interface("192.0.2.1/24"), 47808))
+        device = Device(1, "Fixture", (), "20:192.0.2.40@192.0.2.9")
+        points = tuple(Point(ObjectIdentifier("analog-input", i), "", "") for i in range(1, 4))
+        fields = [fields["object-name"] async for _, fields in adapter.read_point_fields(Peer(), device, points)]
+        assert fields == [f"Name for {point.identifier}" for point in points]
+        assert requests == [["analog-input,1", "analog-input,2", "analog-input,3"], ["analog-input,2"]]
+
+    asyncio.run(check())
 
 
 def test_ip_inventory_completes_when_device_name_cannot_be_decoded():
@@ -492,8 +760,11 @@ def test_routed_discovery_uses_announced_network_and_filters_instances():
     assert devices[0].point_count == 0
 
 
-def test_unscoped_discovery_finds_routed_devices_without_router_announcements():
+@pytest.mark.parametrize("station", ["", "20:14"])
+def test_unscoped_discovery_finds_routed_devices_without_router_announcements(station):
     from types import SimpleNamespace
+
+    from bacpypes3.primitivedata import ObjectIdentifier as BACnetObjectIdentifier
 
     class RouterFixture(IPAdapter):
         @asynccontextmanager
@@ -520,13 +791,19 @@ def test_unscoped_discovery_finds_routed_devices_without_router_announcements():
             return [downstream, other]
 
         async def _read(self, app, device, object_id, prop, index=None):
+            if prop == "object-identifier":
+                assert object_id == "device,4194303" and device.address == "20:14@192.0.2.9"
+                return BACnetObjectIdentifier(("device", 4))
             return 1 if prop == "object-list" else None
 
-    adapter = RouterFixture(IPConnection(IPv4Interface("192.0.2.1/24"), 47808))
+    adapter = RouterFixture(IPConnection(IPv4Interface("192.0.2.1/24"), 47808, mstp_station=station))
     devices = asyncio.run(adapter.discover(lambda _: None))
-    assert [(device.instance, device.address) for device in devices] == [
+    expected = [
         (1, "192.0.2.9"), (2, "20:7@192.0.2.9"), (3, "20:12@192.0.2.9"),
     ]
+    if station:
+        expected.append((4, "20:14@192.0.2.9"))
+    assert [(device.instance, device.address) for device in devices] == expected
 
 
 def test_edit_selection_previews_mixed_values_and_reports_verified_results(monkeypatch):
@@ -596,8 +873,10 @@ def test_template_library_renames_saved_and_project_copies(tmp_path, monkeypatch
     put_template(tools.library, TEMPLATE)
     window.project_templates = {TEMPLATE.name: TEMPLATE, embedded.name: embedded}
     actions = []
+    views = []
     warnings = []
     monkeypatch.setattr(tools, "warn", warnings.append)
+    monkeypatch.setattr(tools, "table", lambda title, columns, rows, **kwargs: views.append((title, columns, rows, kwargs)))
 
     def rename(name, new_name):
         monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *args, **kwargs: (new_name, True)))
@@ -608,6 +887,7 @@ def test_template_library_renames_saved_and_project_copies(tmp_path, monkeypatch
             actions[:] = [button.text() for button in buttons]
             listing = dialog.findChild(QListWidget)
             listing.setCurrentRow(next(row for row in range(listing.count()) if listing.item(row).text() == name))
+            next(button for button in buttons if button.text() == "View template").click()
             next(button for button in buttons if button.text() == "Rename").click()
 
         QTimer.singleShot(0, select)
@@ -619,7 +899,10 @@ def test_template_library_renames_saved_and_project_copies(tmp_path, monkeypatch
         assert list_templates(tools.library) == (TEMPLATE,)
         rename(TEMPLATE.name, " Heating preview ")
         renamed = replace(TEMPLATE, name="Heating preview")
-        assert actions == ["Rename", "Import", "Export", "Apply to selection"]
+        assert actions == ["View template", "Rename", "Import", "Export", "Apply to selection"]
+        assert views[-1][:3] == (TEMPLATE.name, ("Point", "Property", "Saved value", "Units"),
+                                 [(POINT.label, "Relinquish default", SETTING.display_value, SETTING.units)])
+        assert "accept" not in views[-1][3]
         assert list_templates(tools.library) == (renamed,)
         assert window.project_templates == {renamed.name: renamed, embedded.name: embedded}
         rename(embedded.name, "Project only")
@@ -630,6 +913,59 @@ def test_template_library_renames_saved_and_project_copies(tmp_path, monkeypatch
         window.dirty = False
         window.close()
         app.processEvents()
+
+
+def test_ip_who_is_keeps_duplicate_instance_replies(monkeypatch):
+    from bacpypes3.apdu import IAmRequest
+    from bacpypes3.pdu import Address, GlobalBroadcast
+    from bn_scout.bacnet.ip import Client
+
+    async def discover():
+        client = Client()
+        monkeypatch.setattr(client, "request", lambda _apdu: None)
+        future = client.who_is(42, 42, GlobalBroadcast(), timeout=0.01)
+        for address in ("192.0.2.10", "192.0.2.11", "192.0.2.10"):
+            await client.do_IAmRequest(IAmRequest(
+                source=Address(address), iAmDeviceIdentifier=("device", 42),
+                maxAPDULengthAccepted=480, segmentationSupported="no-segmentation", vendorID=1,
+            ))
+        return [str(reply.pduSource) for reply in await future]
+
+    assert asyncio.run(discover()) == ["192.0.2.10", "192.0.2.11"]
+
+
+def test_serial_rejects_an_occupied_mac_before_joining(monkeypatch):
+    from bn_scout.bacnet import serial
+
+    class Port:
+        in_waiting = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def read(self, _size):
+            return next(data)
+
+    # First a frame at MAC 5, then a bad frame and a split valid token at MAC 0.
+    data = iter((bytes.fromhex("55 ff 00 07 05 00 00 be 55 ff 00 05 00 00 00 00 55"),
+                 bytes.fromhex("ff 00 05 00 00 00 51")))
+    monkeypatch.setattr(serial.pyserial, "Serial", lambda **_options: Port())
+
+    def unexpected_client(**_options):
+        pytest.fail("An occupied MAC must not join the token ring")
+
+    monkeypatch.setattr(serial.native, "BACnetClient", unexpected_client)
+
+    async def attempt():
+        adapter = serial.SerialAdapter(serial.SerialConnection("COM4", 38400, 0))
+        with pytest.raises(OSError, match="MAC 0 is already in use"):
+            async with adapter.client():
+                pytest.fail("An occupied MAC must not open the client")
+
+    asyncio.run(attempt())
 
 
 def test_serial_open_retries_transient_busy(monkeypatch):
@@ -645,6 +981,7 @@ def test_serial_open_retries_transient_busy(monkeypatch):
             raise RuntimeError("Serial open failed: Device or resource busy")
         yield "open"
 
+    monkeypatch.setattr(serial, "listen_for_masters", lambda _config: set())
     monkeypatch.setattr(serial.native, "BACnetClient", fixture)
 
     async def trial():
@@ -680,18 +1017,25 @@ def test_serial_discovery_combines_passes_and_ignores_routed_replies(monkeypatch
                 return replies
             if len(calls) == 2:
                 return [sighting(42, 21), sighting(43, 5), sighting(42, 77)]
-            return [sighting(43, 5)]
+            return [sighting(43, 5), sighting(42, 18)]
+
+        async def read_property(self, address, identifier, prop, index):
+            assert (address, identifier.instance, index) == ("19", 4194303, None)
+            return serial.native.PropertyValue.object_identifier(
+                serial.native.ObjectIdentifier(serial.native.ObjectType.DEVICE, 42)
+            )
 
     @asynccontextmanager
     async def fixture(**options):
         opened.append(options)
         yield Client()
 
+    monkeypatch.setattr(serial, "listen_for_masters", lambda _config: {5, 18, 19, 21})
     monkeypatch.setattr(serial.native, "BACnetClient", fixture)
 
     class Adapter(serial.SerialAdapter):
         async def device_metadata(self, _client, device):
-            assert [item.instance for item in progress if item.name.startswith("Device ")] == [42, 43]
+            assert [item.instance for item in progress if item.name.startswith("Device ")] == [42, 43, 42, 42]
             return replace(device, name=f"Fixture {device.instance}", point_count=1)
 
         async def read_properties(self, device, point, *, client=None):
@@ -704,10 +1048,102 @@ def test_serial_discovery_combines_passes_and_ignores_routed_replies(monkeypatch
     devices = asyncio.run(Adapter(config).discover(progress.append, publish_properties=details.append))
     assert len(opened) == 1
     assert calls == [{"timeout_ms": 5000, "low_limit": 42, "high_limit": 43}] * 3
-    assert [(device.name, device.address) for device in devices] == [("Fixture 42", "21"), ("Fixture 43", "5")]
+    assert [(device.name, device.address) for device in devices] == [
+        ("Fixture 42", "21"), ("Fixture 43", "5"), ("Fixture 42", "18"), ("Fixture 42", "19"),
+    ]
     assert [(item.device, item.properties[0].value) for item in details] == [
         (device, device.name) for device in devices
     ]
+
+
+def test_serial_retries_windows_port_release(monkeypatch):
+    from contextlib import asynccontextmanager
+    from bn_scout.bacnet import serial
+
+    attempts, delays = [], []
+    client = object()
+
+    @asynccontextmanager
+    async def open_client(**options):
+        attempts.append(options["serial_port"])
+        if len(attempts) < 3:
+            raise RuntimeError("Serial open failed: Access is denied. (os error 5)")
+        yield client
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    async def check():
+        adapter = serial.SerialAdapter(serial.SerialConnection("COM4", 38400, 0))
+        async with adapter.client() as opened:
+            assert opened is client
+
+    monkeypatch.setattr(serial, "listen_for_masters", lambda _config: set())
+    monkeypatch.setattr(serial.native, "BACnetClient", open_client)
+    monkeypatch.setattr(serial.asyncio, "sleep", sleep)
+    asyncio.run(check())
+    assert attempts == ["COM4"] * 3
+    assert delays == [0.2, 0.4]
+
+
+def test_serial_inventory_matches_array_indexes_and_falls_back_for_missing_entries():
+    from bn_scout.bacnet import serial
+
+    native = serial.native
+    device = Device(154007, "Fixture", (), "7")
+    adapter = serial.SerialAdapter(None)
+    singles = []
+
+    def value(index):
+        return native.PropertyValue.object_identifier(native.ObjectIdentifier(native.ObjectType.ANALOG_VALUE, index))
+
+    class Client:
+        async def read_property_multiple(self, address, specs):
+            assert address == "7"
+            [(object_id, references)] = specs
+            assert [index for _, index in references] == [1, 2, 3]
+            return [{"object_id": object_id, "results": [
+                {"property_id": prop, "array_index": index, "value": value(index)}
+                for prop, index in reversed(references) if index != 2
+            ]}]
+
+        async def read_property(self, address, identifier, prop, index):
+            singles.append(index)
+            return value(index)
+
+    async def read():
+        return [value async for value in adapter.read_indexed_objects(Client(), device, "device,154007", 3)]
+
+    assert asyncio.run(read()) == [("analog-value", 1), ("analog-value", 2), ("analog-value", 3)]
+    assert singles == [2]
+
+
+def test_serial_point_summaries_split_oversized_replies_and_keep_batching():
+    from bn_scout.bacnet import serial
+
+    device = Device(154007, "Fixture", (), "7")
+    points = tuple(Point(ObjectIdentifier("analog-value", index), "", "") for index in range(1, 9))
+    batches = []
+
+    class Client:
+        async def read_property_multiple(self, address, specs):
+            assert address == "7"
+            instances = tuple(oid.instance for oid, _ in specs)
+            batches.append(instances)
+            if instances == (1, 2, 3, 4):
+                return []
+            # Return responses out of order to check that each is matched by object ID.
+            return [{"object_id": oid, "results": [
+                {"property_id": serial.native.PropertyIdentifier.OBJECT_NAME,
+                 "value": serial.native.PropertyValue.character_string(f"Point {oid.instance}")},
+            ]} for oid, _ in reversed(specs)]
+
+    async def read():
+        return [(point, fields["object-name"])
+                async for point, fields in serial.SerialAdapter(None).read_point_fields(Client(), device, points)]
+
+    assert asyncio.run(read()) == [(point, f"Point {point.identifier.instance}") for point in points]
+    assert batches == [(1, 2, 3, 4), (1, 2), (3, 4), (5, 6, 7, 8)]
 
 
 def test_serial_discovery_verifies_a_router_that_announces_itself_with_a_network_source(monkeypatch):
