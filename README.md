@@ -6,10 +6,10 @@ BACnet Scout (BN-Scout) is a local desktop tool for exploring BACnet networks, d
 
 ## Downloads
 
-Current preview · `v0.1.0-preview.7`
+Current preview · `v0.1.0-preview.8`
 
-- [Download macOS (Apple Silicon)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.7/BN-Scout-v0.1.0-preview.7-macos-arm64.zip)
-- [Download Windows (x64)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.7/BN-Scout-v0.1.0-preview.7-windows-x64.zip)
+- [Download macOS (Apple Silicon)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.8/BN-Scout-v0.1.0-preview.8-macos-arm64.zip)
+- [Download Windows (x64)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.8/BN-Scout-v0.1.0-preview.8-windows-x64.zip)
 
 [View all releases](https://github.com/bastoolworks/bn-scout/releases)
 
