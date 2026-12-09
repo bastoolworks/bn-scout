@@ -93,7 +93,7 @@ The macOS output is `dist/BN-Scout.app`. On Windows, the expected output is `dis
 From an authenticated GitHub CLI session with repository write access, run the workflow on `main` with a new preview tag.
 
 ```sh
-gh workflow run desktop-release.yml --repo bastoolworks/bn-scout --ref main -f tag=v0.1.0-preview.8
+gh workflow run desktop-release.yml --repo bastoolworks/bn-scout --ref main -f tag=v0.1.0-preview.9
 ```
 
 The same command works from an SSH terminal with `gh` installed and authenticated. Pushes do not trigger a release. The workflow tests and builds on Windows x64 and Apple Silicon macOS, launches the extracted packages in offline demo mode, then attaches the ZIPs and SHA-256 checksums to a [GitHub prerelease](https://github.com/bastoolworks/bn-scout/releases). Use a new tag for each preview. Check the release notes for signing status and hardware coverage.
