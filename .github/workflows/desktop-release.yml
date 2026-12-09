@@ -69,12 +69,16 @@ jobs:
           python -m pytest -q
       - name: Build the desktop app
         run: python -m PyInstaller --noconfirm --windowed --name BN-Scout --paths src --collect-data bn_scout --icon ${{ matrix.icon }} src/bn_scout/__main__.py
+      - name: Build the MCP helper
+        run: python -m PyInstaller --noconfirm --console --onefile --name bn-scout-mcp --paths src --copy-metadata mcp src/bn_scout/mcp_server.py
       - name: Zip and launch the macOS package
         if: runner.os == 'macOS'
         shell: bash
         timeout-minutes: 2
         run: |
           mkdir package
+          cp dist/bn-scout-mcp dist/BN-Scout.app/Contents/MacOS/
+          codesign --force --sign - dist/BN-Scout.app
           ditto dist/BN-Scout.app package/BN-Scout.app
           cp LICENSE package/LICENSE
           ditto -c -k package "$ARCHIVE"
@@ -83,12 +87,14 @@ jobs:
           cmp assets/app.icns extracted/BN-Scout.app/Contents/Resources/app.icns
           codesign --verify --deep --strict extracted/BN-Scout.app
           extracted/BN-Scout.app/Contents/MacOS/BN-Scout --smoke-test
+          BN_SCOUT_MCP_TEST_EXE="$PWD/extracted/BN-Scout.app/Contents/MacOS/bn-scout-mcp" python -m pytest -q tests/test_mcp.py -k packaged_mcp
       - name: Zip and launch the Windows package
         if: runner.os == 'Windows'
         shell: pwsh
         timeout-minutes: 2
         run: |
           Copy-Item LICENSE dist/BN-Scout/LICENSE
+          Copy-Item dist/bn-scout-mcp.exe dist/BN-Scout/
           Compress-Archive -Path dist/BN-Scout -DestinationPath $env:ARCHIVE
           Expand-Archive -Path $env:ARCHIVE -DestinationPath extracted
           if ((Get-FileHash LICENSE).Hash -ne (Get-FileHash extracted/BN-Scout/LICENSE).Hash) {
@@ -98,6 +104,8 @@ jobs:
           if ($app.ExitCode -ne 0) {
             throw "Packaged app smoke test failed with exit code $($app.ExitCode)."
           }
+          $env:BN_SCOUT_MCP_TEST_EXE = (Resolve-Path extracted/BN-Scout/bn-scout-mcp.exe).Path
+          python -m pytest -q tests/test_mcp.py -k packaged_mcp
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ${{ matrix.platform }}

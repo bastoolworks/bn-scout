@@ -38,6 +38,32 @@ Extract the ZIP, then open `BN-Scout.app` on macOS or run `BN-Scout.exe` from th
 
 Right-click a point or use the trend icon beside its **Present value** to add it to **Monitoring**. Tick **Trend** for each series to plot and press **Delete** to remove selected rows. Hover over the plot for sampled values, drag horizontally to move through history, and scroll or use **+** and **−** to zoom. Use **Select range** and drag across the chart to zoom to that period. **Fit timeline** shows all history, and **Reset view** or a double-click returns to the latest five minutes. **Settings → Monitoring sample time** sets the interval for live values and trend history, with a default of five seconds. Saving a project keeps the monitored points and Trend selections. Reconnect after opening the project to start a new trend history. Closing a populated tab asks before clearing the current session. Use **View → Monitoring** to reopen it.
 
+## AI access
+
+Open the intended project, connect to BACnet, and enable **Settings → AI access**. The bundled
+`bn-scout-mcp` helper uses the desktop app's active connection and job queue.
+
+- Discover devices, read live point settings, check reachability, and inspect active errors.
+- Add points to monitoring and read collected trend samples.
+- Capture a template draft, save it to the active project, or compare a saved template with live devices.
+- Propose point settings, optionally with a manual and page reference, or review a template comparison.
+  Equipment writes require the operator to approve the exact changes in BN-Scout's **Preview changes** dialog.
+  Use the job status after approval to see the verified results.
+
+Turning on **AI access** registers the bundled helper as `bn-scout` in Codex's user settings.
+Restart Codex after the first registration. If AI access was already enabled before the update,
+turn it off and back on once. BN-Scout keeps conflicting or disabled Codex entries for you to
+review in Codex's MCP settings.
+
+To register the helper manually, use the full executable path as a local stdio server.
+
+- Windows: `codex mcp add bn-scout -- "C:\Path\To\BN-Scout\bn-scout-mcp.exe"`
+- macOS: `codex mcp add bn-scout -- "/Applications/BN-Scout.app/Contents/MacOS/bn-scout-mcp"`
+- Source checkout: `codex mcp add bn-scout -- /path/to/venv/python -m bn_scout.mcp_server`
+
+Other local MCP clients can launch the same executable over stdio. Keep BN-Scout open while
+using it. The AI client receives the discovery and point data it requests.
+
 ## Contributing
 
 ### Contribute with AI

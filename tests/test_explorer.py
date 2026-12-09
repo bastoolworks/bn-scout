@@ -79,7 +79,7 @@ def test_offline_explorer_read_cancel_and_reopen():
         ]
         assert [action.text() for action in view_menu.actions()] == ["Monitoring", "Errors"]
         assert [action.text() for action in settings_menu.actions()] == [
-            "Open Demo", "MS/TP status interval…", "Monitoring sample time…",
+            "Open Demo", "MS/TP status interval…", "Monitoring sample time…", "AI access",
         ]
         toolbar = window.centralWidget().layout().itemAt(0).layout()
         assert toolbar.itemAt(0).widget() is window.connect_button
