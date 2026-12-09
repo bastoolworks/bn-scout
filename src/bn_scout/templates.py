@@ -3,10 +3,11 @@
 import json
 import math
 import sqlite3
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from functools import partial
 from pathlib import Path
 
-from bn_scout.changes import Change, Rejected, Setting, Target
+from bn_scout.changes import Change, Outcome, Rejected, Setting, Target, verify_change
 from bn_scout.explorer import ObjectIdentifier, Point
 
 
@@ -188,33 +189,88 @@ async def make_template(adapter, device, points, name, publish, *, denied=()):
 
 
 async def compare_template(adapter, template, devices, publish):
-    changes, blocked = [], []
     entries = tuple(entry for entry in template.entries if entry.property_id != "description")
     if not entries:
         return (), ("This template contains no captured point values.",)
     async with adapter.client() as client:
-        for device in devices:
+        async def compare_device(device):
             try:
                 profile = await read_profile(adapter, client, device)
                 if profile != template.profile:
                     raise ValueError("Vendor, model or firmware differs.")
-            except (ValueError, TimeoutError, Rejected) as error:
-                blocked.append(f"{device.name} · {error}")
-                continue
+            except (OSError, ValueError, Rejected) as error:
+                publish(device.name)
+                return (), (f"{device.name} · {error}",)
+            changes, blocked = [], []
             for entry in entries:
                 target = Target(device, Point(entry.identifier, entry.point_name, ""), entry.property_id)
-                identifier = str(entry.identifier)
                 try:
-                    name = await adapter._read(client, device, identifier, "object-name")
-                    if str(name) != entry.point_name:
-                        raise ValueError("Object name or identity differs.")
-                    if entry.property_id == "present-value":
-                        await adapter.require_write_mode(client, target)
-                    old = await adapter.read_setting(client, target)
-                    if not old.compatible(entry.setting):
-                        raise ValueError("Datatype, units or state labels differ.")
-                    changes.append(Change(target, old, entry.setting))
-                except (TimeoutError, ValueError, Rejected) as error:
+                    old = await adapter.read_template_setting(client, target, entry.setting)
+                    new = resolve_template_setting(target, old, entry.setting)
+                    changes.append(Change(target, old, new))
+                except (OSError, ValueError, Rejected) as error:
                     blocked.append(f"{target.label} · {error}")
             publish(device.name)
-    return tuple(changes), tuple(blocked)
+            return changes, blocked
+
+        comparisons = await adapter.read_across_links(devices, compare_device)
+    return (tuple(change for changes, _ in comparisons for change in changes),
+            tuple(reason for _, blocked in comparisons for reason in blocked))
+
+
+def resolve_template_setting(target, live, saved):
+    if live.compatible(saved):
+        return saved
+    if (not target.point.identifier.object_type.startswith("multi-state-")
+            or live.kind != "unsigned" or saved.kind != live.kind or live.units != saved.units
+            or not live.states or not saved.states):
+        raise ValueError("Datatype, units or state labels differ.")
+
+    # A controller can change state numbers when its available modes change.
+    saved.validate_integer(saved.value)
+    label = saved.states[saved.value - 1].strip()
+    key = label.casefold()
+    if not key or sum(state.strip().casefold() == key for state in saved.states) != 1:
+        raise ValueError("The saved state has a blank or ambiguous label.")
+    matches = [number for number, state in enumerate(live.states, 1) if state.strip().casefold() == key]
+    if len(matches) > 1:
+        raise ValueError(f'Saved state "{label}" is ambiguous on this device.')
+    if not matches:
+        available = ", ".join(state.strip() for state in live.states if state.strip()) or "none"
+        raise ValueError(f'Saved state "{label}" is unavailable. Available states: {available}.')
+    return replace(live, value=matches[0])
+
+
+async def verify_template_changes(adapter, template, changes, publish):
+    results = []
+    profiles = {}
+
+    def report(result):
+        results.append(result)
+        publish(result)
+
+    try:
+        async with adapter.client() as client:
+            for change in changes:
+                device = change.target.device
+                key = device.instance, device.address
+                if key not in profiles:
+                    try:
+                        actual = await read_profile(adapter, client, device)
+                        profiles[key] = None if actual == template.profile else "Device profile changed since preview."
+                    except (OSError, ValueError, Rejected) as error:
+                        profiles[key] = str(error) or type(error).__name__
+                if (reason := profiles[key]) is not None:
+                    report(Outcome(change, "Unavailable", detail=reason))
+                    continue
+                try:
+                    read_current = partial(adapter.read_template_setting, expected=change.new)
+                    read_after = partial(read_current, check_write_mode=False)
+                    result = await verify_change(adapter, client, change, read_current=read_current, read_after=read_after)
+                except (OSError, ValueError, Rejected) as error:
+                    result = Outcome(change, "Unavailable", detail=str(error) or type(error).__name__)
+                report(result)
+    except (OSError, ValueError, Rejected) as error:
+        for change in changes[len(results):]:
+            report(Outcome(change, "Unavailable", detail=str(error) or type(error).__name__))
+    return tuple(results)

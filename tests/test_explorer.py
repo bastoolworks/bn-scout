@@ -11,6 +11,59 @@ from bn_scout.explorer import DemoAdapter, Property
 from bn_scout.ui.window import ExplorerWindow
 
 
+def test_errors_pane_rechecks_conflicts_and_only_reopens_for_new_errors():
+    from PySide6.QtWidgets import QToolButton
+
+    from bn_scout.explorer import Device
+
+    app = QApplication.instance() or QApplication([])
+    window = ExplorerWindow()
+    first = Device(10, "First", (), "32:7@192.0.2.1")
+    alias = Device(10, "First", (), "32:0x07@192.0.2.2")
+    mac_conflict = Device(20, "MAC conflict", (), "32:7@192.0.2.1")
+    instance_conflict = Device(10, "Instance conflict", (), "33:7@192.0.2.1")
+
+    class Adapter:
+        async def discover(self, publish, *, publish_properties):
+            publish(first)
+            return (first,)
+
+        async def check_reachability(self, devices):
+            return tuple((device, device == alias) for device in devices)
+
+    window.show()
+    try:
+        window.add_device(first)
+        window.add_device(alias)
+        app.processEvents()
+        assert window.errors_pane.isHidden()
+        window.add_device(mac_conflict)
+        wait_for(lambda: window.errors_pane.isVisible())
+        assert set(window.errors_pane.errors) == {("mac", "32", 7)}
+        assert window.errors_pane.width() == window.explorer_splitter.widget(0).width()
+        close = window.errors_pane.findChild(QToolButton)
+        close.click()
+        window.update_errors()
+        assert not window.errors_action.isChecked()
+        assert window.errors_pane.isHidden()
+
+        window.add_device(instance_conflict)
+        wait_for(lambda: window.errors_pane.isVisible())
+        assert set(window.errors_pane.errors) == {("mac", "32", 7), ("instance", 10)}
+        window.live = Adapter()
+        window.errors_pane.refresh_button.click()
+        wait_for(lambda: len(window.errors_pane.errors) == 2
+                 and all(key[0] == "offline" for key in window.errors_pane.errors))
+        window.remove_devices({(20, mac_conflict.address), (10, instance_conflict.address)})
+        wait_for(lambda: not window.errors_pane.errors)
+        assert window.errors_pane.empty.isVisible()
+        window.errors_action.trigger()
+        assert window.errors_pane.isHidden()
+    finally:
+        window.dirty = False
+        window.close()
+
+
 def test_offline_explorer_read_cancel_and_reopen():
     from PySide6.QtCore import Qt
 
@@ -19,12 +72,15 @@ def test_offline_explorer_read_cancel_and_reopen():
     window.show()
     try:
         assert window.tree.topLevelItemCount() == 0
-        file_menu, dev_menu = [action.menu() for action in window.menuBar().actions()]
-        assert (file_menu.title(), dev_menu.title()) == ("File", "Dev")
+        file_menu, view_menu, settings_menu = [action.menu() for action in window.menuBar().actions()]
+        assert (file_menu.title(), view_menu.title(), settings_menu.title()) == ("File", "View", "Settings")
         assert [action.text() for action in file_menu.actions()] == [
             "New Project", "Open Project…", "Save Project", "Save As…",
         ]
-        assert [action.text() for action in dev_menu.actions()] == ["Open Demo", "MS/TP status interval…"]
+        assert [action.text() for action in view_menu.actions()] == ["Monitoring", "Errors"]
+        assert [action.text() for action in settings_menu.actions()] == [
+            "Open Demo", "MS/TP status interval…", "Monitoring sample time…",
+        ]
         toolbar = window.centralWidget().layout().itemAt(0).layout()
         assert toolbar.itemAt(0).widget() is window.connect_button
         assert [toolbar.itemAt(i).widget().text() for i in range(toolbar.count() - 1)] == [
@@ -65,6 +121,164 @@ def test_offline_explorer_read_cancel_and_reopen():
     finally:
         window.close()
 
+
+
+def test_monitoring_add_sample_change_interval_remove_and_reopen(tmp_path, monkeypatch):
+    from PySide6.QtCore import QPoint, QPointF, QSettings, Qt, QTimer
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox, QTabBar, QToolButton
+
+    from bn_scout.explorer import Device, ObjectIdentifier, Point
+    from bn_scout.ui.monitoring import TrendSample
+    from bn_scout.ui.property_editor import VALUE_ACTIONS_ROLE, value_action_rects
+
+    finish_sample = Event()
+    sampling = Event()
+    present = Property("Present value", 22.5, "°C", "present-value")
+    device = Device(21, "AHU", (), "192.0.2.4")
+    first = Point(ObjectIdentifier("analog-input", 1), "Supply", "", present_value=present)
+    second = Point(ObjectIdentifier("analog-input", 2), "Return", "", present_value=present)
+    no_value = Point(ObjectIdentifier("schedule", 3), "Schedule", "")
+
+    class Fixture:
+        async def read_present_values(self, selection, publish):
+            sampling.set()
+            while not finish_sample.is_set():
+                await asyncio.sleep(0.01)
+            for index, (_, _, prior) in enumerate(selection):
+                publish((index, prior))
+
+    app = QApplication.instance() or QApplication([])
+    settings = QSettings(str(tmp_path / "monitoring.ini"), QSettings.Format.IniFormat)
+    window = ExplorerWindow(settings=settings)
+    window.live = Fixture()
+    window.show()
+    try:
+        root = window.add_device(device)
+        for point in (first, second, no_value):
+            window.add_point(root, point)
+        window.tree.setCurrentItem(root)
+        app.processEvents()
+        assert window.monitor_timer.interval() == 5000
+        value = next(window.details.item(row, 1) for row in range(window.details.rowCount())
+                     if window.details.item(row, 0).text() == first.label)
+        actions = value.data(VALUE_ACTIONS_ROLE)
+        assert [name for name, _ in actions] == ["monitor"]
+        rect = value_action_rects(window.details.visualItemRect(value), actions)[0]
+        QTest.mouseClick(window.details.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
+        wait_for(sampling.is_set)
+        assert window.detail_pages.currentWidget() is window.monitoring
+        assert window.detail_tabs.count() == 2
+        assert window.detail_tabs.tabText(0) == device.name
+        assert not window.details_heading.isVisible()
+        assert not window.update_button.isVisible()
+        window.detail_tabs.setCurrentIndex(0)
+        assert window.update_button.isVisible()
+        assert window.detail_tabs.tabButton(0, QTabBar.ButtonPosition.RightSide) is window.update_button
+        window.detail_tabs.setCurrentIndex(1)
+
+        monkeypatch.setattr(QInputDialog, "getInt", lambda *_args: (2, True))
+        window.configure_monitor_interval()
+        assert window.monitor_timer.interval() == 2000
+        assert settings.value("monitoring/sample-seconds", type=int) == 2
+        finish_sample.set()
+        wait_for(lambda: window.status_job is None)
+        entry = next(iter(window.monitoring.entries.values()))
+        assert entry.value.text() == "22.5 °C" and len(entry.history) == 1
+        assert entry.label.text().startswith("AHU (21) – ")
+
+        offered = []
+
+        def choose_monitor():
+            menu = app.activePopupWidget()
+            offered[:] = [action.text() for action in menu.actions()]
+            for action in menu.actions():
+                if action.text() == "Add to monitoring":
+                    action.trigger()
+            menu.close()
+
+        root.setExpanded(True)
+        QTimer.singleShot(0, choose_monitor)
+        window.tree_context_menu(window.tree.visualItemRect(window.point_item(root, no_value.identifier)).center())
+        assert "Add to monitoring" not in offered
+        QTimer.singleShot(0, choose_monitor)
+        window.tree_context_menu(window.tree.visualItemRect(window.point_item(root, second.identifier)).center())
+        assert len(window.monitoring.entries) == 2
+        window.sample_monitoring()
+        wait_for(lambda: window.status_job is None)
+        assert all(point.history for point in window.monitoring.entries.values())
+        trend = window.monitoring.trend
+        for monitored in window.monitoring.entries.values():
+            monitored.history[:] = [TrendSample(1000, 10, "10 °C"), TrendSample(1600, 20, "20 °C")]
+        assert trend.nearest_sample(entry.history, 1550).display == "20 °C"
+        position = trend.plot_area().center().toPoint()
+        QTest.mouseMove(trend, position)
+        assert trend.hover_x is not None
+        QTest.mousePress(trend, Qt.MouseButton.LeftButton, pos=position)
+        shifted = position + QPoint(40, 0)
+        QTest.mouseMove(trend, shifted)
+        QTest.mouseRelease(trend, Qt.MouseButton.LeftButton, pos=shifted)
+        assert trend.view_end is not None
+        QTest.mouseDClick(trend, Qt.MouseButton.LeftButton, pos=position)
+        assert trend.view_end is None
+        buttons = {button.text(): button for button in window.monitoring.findChildren(QToolButton)}
+        buttons["Fit timeline"].click()
+        bounds = trend.data_bounds(trend.plotted_series())
+        assert trend.time_range(bounds) == (1000, 1600)
+        buttons["+"].click()
+        assert trend.span == 480
+        buttons["−"].click()
+        assert trend.span == 600
+        wheel = QWheelEvent(QPointF(position), QPointF(trend.mapToGlobal(position)), QPoint(), QPoint(0, 120),
+                            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(trend, wheel)
+        assert trend.span == 480
+        buttons["Select range"].click()
+        QTest.mousePress(trend, Qt.MouseButton.LeftButton, pos=shifted)
+        QTest.mouseMove(trend, position)
+        QTest.mouseRelease(trend, Qt.MouseButton.LeftButton, pos=position)
+        assert 1 <= trend.span < 480
+        assert not buttons["Select range"].isChecked()
+        buttons["Reset view"].click()
+        assert trend.time_range(bounds) == (1300, 1600)
+        entry.tick.setCheckState(Qt.CheckState.Unchecked)
+        window.monitoring.table.selectRow(entry.label.row())
+        window.monitoring.table.setFocus()
+        QTest.keyClick(window.monitoring.table, Qt.Key.Key_Delete)
+        assert window.monitoring.table.rowCount() == 1
+        remaining = next(iter(window.monitoring.entries.values()))
+        remaining.tick.setCheckState(Qt.CheckState.Unchecked)
+        window.project_path = tmp_path / "watch-list.bnscout"
+        assert window.save_project()
+        saved_path = str(window.project_path)
+        assert not window.dirty
+
+        monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Cancel)
+        window.detail_tabs.tabCloseRequested.emit(1)
+        assert window.monitoring.table.rowCount() == 1 and remaining.history
+        monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+        window.detail_tabs.tabCloseRequested.emit(1)
+        assert window.detail_pages.currentWidget() is window.details
+        assert window.update_button.isVisible()
+        assert not window.monitoring.entries and not window.monitor_timer.isActive()
+        assert window.dirty
+        window.menuBar().actions()[1].menu().actions()[0].trigger()
+        assert window.detail_pages.currentWidget() is window.monitoring
+        assert window.monitoring.table.rowCount() == 0
+        assert window.monitoring.point_pages.currentIndex() == 0
+
+        monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Discard)
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args: (saved_path, ""))
+        window.open_project()
+        restored = next(iter(window.monitoring.entries.values()))
+        assert restored.point.identifier == second.identifier
+        assert restored.tick.checkState() == Qt.CheckState.Unchecked
+        assert restored.value.text() == "22.5 °C (cached)" and not restored.history
+        assert window.detail_pages.currentWidget() is window.monitoring and not window.dirty
+    finally:
+        finish_sample.set()
+        window.dirty = False
+        window.close()
 
 
 class LateReplyAdapter(DemoAdapter):
@@ -314,6 +528,67 @@ def test_explorer_columns_shrink_and_points_span_the_status_column():
         app.processEvents()
 
 
+def test_clear_tree_removes_discovery_before_reconnecting(tmp_path):
+    from ipaddress import IPv4Interface
+
+    from PySide6.QtCore import QSettings
+
+    from bn_scout.bacnet.ip import IPConnection
+    from bn_scout.explorer import Device
+
+    connection = IPConnection(IPv4Interface("192.0.2.2/24"), 47808)
+    fresh_device = Device(43, "Fresh controller", (), "192.0.2.6")
+
+    class AcceptedDialog:
+        def __init__(self, parent, saved):
+            assert saved == connection
+            self.connection = saved
+
+        def exec(self):
+            return True
+
+    class DiscoveryAdapter:
+        label = "BACnet/IP"
+
+        def __init__(self, connection):
+            self.connection = connection
+
+        async def discover(self, publish, *, publish_properties=None):
+            publish(fresh_device)
+            return (fresh_device,)
+
+    app = QApplication.instance() or QApplication([])
+    settings = QSettings(str(tmp_path / "bn-scout.ini"), QSettings.Format.IniFormat)
+    window = ExplorerWindow(settings=settings)
+    window.show()
+    try:
+        old_device = DemoAdapter().device
+        root = window.add_device(old_device)
+        window.add_point(root, old_device.points[0])
+        window.tree.setCurrentItem(root)
+        window.tree_filter.setText("Training")
+        window.saved_connection = connection
+        window.live = DiscoveryAdapter(connection)
+        window.loaded_devices.add((old_device.instance, old_device.address))
+        window.scan_status.setText("Discovery complete.")
+
+        window.clear_tree_button.click()
+        assert window.tree.topLevelItemCount() == 0
+        assert window.details.rowCount() == 0
+        assert not window.devices and not window.loaded_devices
+        assert not window.tree_filter.text() and not window.scan_status.text()
+        assert window.live is None and window.dirty
+        assert window.connect_button.isEnabled() and not window.clear_tree_button.isEnabled()
+
+        window.connect_live(AcceptedDialog, DiscoveryAdapter, "ip")
+        wait_for(lambda: window.job is None)
+        assert list(window.devices) == [(fresh_device.instance, fresh_device.address)]
+        assert window.clear_tree_button.isEnabled()
+    finally:
+        window.dirty = False
+        window.close()
+
+
 def test_discovery_progress_stays_under_toolbar_when_selection_changes():
     from bn_scout.explorer import Device
 
@@ -398,7 +673,7 @@ def test_template_capture_shows_progress_and_can_cancel():
                                completed=outcomes.append)
         finish.set()
         wait_for(lambda: bool(outcomes))
-        assert window.scan_status.text() == "Captured 2 of 3 point values."
+        assert window.scan_status.text() == "Read 2 of 3 point values."
         assert not window.scan_progress.isVisible()
         assert window.scan_panel.height() == height
     finally:
@@ -440,13 +715,18 @@ def test_device_summary_separates_routed_and_direct_addresses():
 def test_point_scan_displays_known_work_as_a_percentage():
     from bn_scout.explorer import Device
 
+    inventory_done = Event()
+
     class PointFixture:
         label = "BACnet/IP"
 
         async def scan_points(self, device, publish, *, report_progress):
-            report_progress(0, 4)
+            report_progress("inventory", 0, 4)
             publish(DemoAdapter.device.points[0])
-            report_progress(2, 4)
+            report_progress("inventory", 2, 4)
+            while not inventory_done.is_set():
+                await asyncio.sleep(0.01)
+            report_progress("details", 1, 4)
             await asyncio.sleep(30)
 
     app = QApplication.instance() or QApplication([])
@@ -460,7 +740,10 @@ def test_point_scan_displays_known_work_as_a_percentage():
         wait_for(lambda: window.scan_progress.text() == "50%")
         assert window.scan_progress.maximum() == 4
         assert window.scan_progress.value() == 2
-        assert "1 objects found" in window.scan_status.text()
+        assert "Reading object list" in window.scan_status.text()
+        inventory_done.set()
+        wait_for(lambda: window.scan_progress.text() == "25%")
+        assert "Reading names and values" in window.scan_status.text()
         window.scan_cancel_button.click()
         wait_for(lambda: window.job is None)
         assert not window.scan_progress.isVisible()
@@ -1339,52 +1622,99 @@ def test_priority_popup_summarizes_selected_points_and_keeps_eye_after_priority(
         app.processEvents()
 
 
-def test_template_picker_uses_tree_labels_and_read_only_values():
-    from PySide6.QtCore import QTimer, Qt
-    from PySide6.QtWidgets import QCheckBox, QDialogButtonBox, QPushButton, QTableWidget
+def test_create_template_loads_missing_inventory_for_the_reference_device(monkeypatch):
+    from bn_scout.bacnet.reader import PointScan
+    from bn_scout.explorer import Device, ObjectIdentifier, Point
 
-    from bn_scout.explorer import ObjectIdentifier, Point
+    app = QApplication.instance() or QApplication([])
+    window = ExplorerWindow()
+    reference = Device(154007, "Fixture FCU", (), "7", point_count=1)
+    point = Point(ObjectIdentifier("analog-value", 2), "Setpoint", "")
+    captured = []
+
+    class Adapter:
+        async def scan_points(self, device, publish, *, report_progress):
+            assert device == reference
+            publish(point)
+            return PointScan((point,), 1)
+
+    try:
+        root = window.add_device(reference)
+        window.tree.setCurrentItem(root)
+        window.live = Adapter()
+        monkeypatch.setattr(window.change_tools, "capture_from", lambda root: captured.append(window.points_for(root)))
+        window.change_tools.capture()
+        wait_for(lambda: window.job is None)
+        assert captured == [(point,)]
+        assert (reference.instance, reference.address) in window.loaded_devices
+    finally:
+        window.dirty = False
+        window.close()
+        app.processEvents()
+
+
+def test_template_picker_shows_source_and_live_capture_values():
+    from PySide6.QtCore import QTimer, Qt
+    from PySide6.QtWidgets import QAbstractItemView, QDialogButtonBox, QLabel, QPushButton, QTableWidget
+
+    from bn_scout.changes import Setting
+    from bn_scout.explorer import Device, ObjectIdentifier, Point
+    from bn_scout.templates import Entry
 
     app = QApplication.instance() or QApplication([])
     window = ExplorerWindow()
     writable = Point(ObjectIdentifier("analog-value", 2), "Setpoint", "", present_value=
-                     Property("Present value", 21.5, "°C", "present-value", "real"))
+                     Property("Present value", 35.0, "°C", "present-value", "real"))
     binary = Point(ObjectIdentifier("binary-value", 3), "Heating enabled", "", present_value=
                    Property("Present value", 1, identifier="present-value", states=("Off", "On")))
     multi_state = Point(ObjectIdentifier("multi-state-value", 1), "Fan mode", "", present_value=
                         Property("Present value", 3, identifier="present-value", state_text=("Off", "", "Auto")))
     unlabelled = Point(ObjectIdentifier("multi-state-value", 2), "Occupancy", "", present_value=
                        Property("Present value", 2, identifier="present-value", state_text=("Occupied", "")))
-    inputs = (
-        Point(ObjectIdentifier("analog-input", 1), "Sensor", ""),
-        Point(ObjectIdentifier("binary-input", 1), "Status", ""),
-    )
-    denied = Point(ObjectIdentifier("analog-value", 4), "Calculated value", "")
+    unavailable = Point(ObjectIdentifier("analog-value", 4), "Unavailable value", "")
+    device = Device(154007, "Fixture FCU", ())
+    points = (writable, binary, multi_state, unlabelled, unavailable)
+    live_values = (Setting(21.0, "real", "degrees-celsius"), Setting(1, "enumerated", states=("Off", "On")),
+                   Setting(3, "unsigned", states=("Off", "", "Auto")), Setting(2, "unsigned", states=("Occupied", "")))
+    entries = tuple(Entry(point.identifier, point.name, "present-value", value) for point, value in zip(points, live_values))
     observed = {}
 
     def inspect_picker():
         dialog = app.activeModalWidget()
+        observed["source"] = dialog.findChild(QLabel).text()
         table = dialog.findChild(QTableWidget)
-        observed["rows"] = [[table.item(row, column).text() for column in range(2)]
+        observed["rows"] = [[table.item(row, column).text() for column in (1, 2)]
                             for row in range(table.rowCount())]
         observed["editable"] = any(table.item(row, 1).flags() & Qt.ItemFlag.ItemIsEditable
                                    for row in range(table.rowCount()))
         observed["padded"] = table.rowHeight(0) >= table.fontMetrics().height() + 8
-        observed["checkbox"] = dialog.findChild(QCheckBox)
-        next(button for button in dialog.findChildren(QPushButton) if button.text() == "Select all").click()
+        observed["selection_mode"] = table.selectionMode()
+        ticks = [table.item(row, 0) for row in range(table.rowCount())]
+        observed["started_unchecked"] = all(tick.checkState() == Qt.CheckState.Unchecked for tick in ticks)
+        buttons = {button.text(): button for button in dialog.findChildren(QPushButton)}
+        buttons["Select all"].click()
+        observed["select_all"] = [tick.checkState() == Qt.CheckState.Checked for tick in ticks]
+        observed["unavailable_disabled"] = not bool(ticks[-1].flags() & Qt.ItemFlag.ItemIsEnabled)
+        buttons["Deselect all"].click()
+        observed["deselect_all"] = all(tick.checkState() == Qt.CheckState.Unchecked for tick in ticks)
+        table.setCurrentCell(1, 0)
+        QTest.keyClick(table, Qt.Key.Key_Space)
+        observed["highlighted"] = len(table.selectedItems())
         dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
 
     try:
         QTimer.singleShot(0, inspect_picker)
-        selected = window.change_tools.choose_points((*inputs, writable, binary, multi_state, unlabelled, denied),
-                                                     denied={(denied.identifier, "present-value")})
-        assert selected == (writable, binary, multi_state, unlabelled)
+        selected = window.change_tools.choose_points(device, points, entries)
+        assert selected == (entries[1],)
         assert observed == {
+            "source": "Fixture FCU (154007)",
             "rows": [
-                ["AV2 · Setpoint", "21.5 °C"], ["BV3 · Heating enabled", "On"],
-                ["MSV1 · Fan mode", "Auto"], ["MSV2 · Occupancy", "2"],
+                ["AV2 · Setpoint", "21.0 °C"], ["BV3 · Heating enabled", "On"],
+                ["MSV1 · Fan mode", "Auto"], ["MSV2 · Occupancy", "2"], ["AV4 · Unavailable value", "Unavailable"],
             ],
-            "editable": False, "padded": True, "checkbox": None,
+            "editable": False, "padded": True, "selection_mode": QAbstractItemView.SelectionMode.NoSelection,
+            "started_unchecked": True, "select_all": [True, True, True, True, False],
+            "unavailable_disabled": True, "deselect_all": True, "highlighted": 0,
         }
     finally:
         window.close()

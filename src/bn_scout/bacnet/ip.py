@@ -7,10 +7,11 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from ipaddress import IPv4Address, IPv4Interface
+from itertools import batched
 
 from bacpypes3.apdu import AbortPDU, AbortReason, ErrorRejectAbortNack
 from bacpypes3.app import Application
-from bacpypes3.basetypes import ErrorType
+from bacpypes3.basetypes import ErrorType, PropertyReference
 from bacpypes3.constructeddata import Choice
 from bacpypes3.primitivedata import Boolean, CharacterString, Double, Enumerated, Integer, Null, ObjectIdentifier, Real, Unsigned
 from bacpypes3.argparse import SimpleArgumentParser
@@ -30,7 +31,21 @@ IP_TYPES = (
 )
 
 
+class DiscoveryReplies(dict):
+    def __setitem__(self, instance, apdu):
+        super().__setitem__((instance, str(apdu.pduSource)), apdu)
+
+
 class Client(Application):
+    def who_is(self, low_limit=None, high_limit=None, address=None, timeout=3):
+        future = super().who_is(low_limit, high_limit, address, timeout)
+        request = self._who_is_futures[-1]
+        if request.address is None:
+            # Keep distinct responders even when they advertise the same instance.
+            request.only_one = False
+            request.i_ams = DiscoveryReplies()
+        return future
+
     async def do_WhoIsRequest(self, apdu):
         # A browser is a client and need not announce a local device.
         return
@@ -43,12 +58,20 @@ class IPConnection:
     router: IPv4Address | None = None
     low: int = 0
     high: int = 4194302
+    mstp_station: str = ""
 
     def __post_init__(self):
         if not 1 <= self.port <= 65535 or not 0 <= self.low <= self.high <= 4194302:
             raise ValueError("Check the UDP port and inclusive device instance range.")
         if self.router and self.router not in self.interface.network:
             raise ValueError("The router must be on the selected local subnet.")
+        if not isinstance(self.mstp_station, str):
+            raise ValueError("The MS/TP station must be text.")
+        if self.mstp_station:
+            network, _, mac = self.mstp_station.partition(":")
+            if not (network.isdecimal() and mac.isdecimal()
+                    and 1 <= int(network) <= 65534 and 0 <= int(mac) <= 254):
+                raise ValueError("Enter an MS/TP station as network:MAC (for example, 32:14).")
 
 
 class IPAdapter(ObjectReader):
@@ -144,11 +167,9 @@ class IPAdapter(ObjectReader):
             router = Address(f"{config.router}:{config.port}") if config.router else None
             routes = {}
 
-            def record(sighting):
-                instance = sighting.iAmDeviceIdentifier[1]
+            def record(instance, source):
                 if not config.low <= instance <= config.high:
                     return
-                source = str(sighting.pduSource)
                 station, via, hop = source.partition("@")
                 network, _, address = station.partition(":")
                 if via and address == hop:
@@ -178,13 +199,26 @@ class IPAdapter(ObjectReader):
                 ))
                 sightings = await app.who_is(config.low, config.high, router or broadcast, timeout=2)
                 for sighting in sightings:
-                    record(sighting)
+                    record(sighting.iAmDeviceIdentifier[1], str(sighting.pduSource))
                 # A routed I-Am also identifies the route for a focused retry.
                 for network, hop in tuple(routes):
                     destination = Address(f"{network}:*@{hop}")
                     sightings = await app.who_is(config.low, config.high, destination, timeout=2)
                     for sighting in sightings:
-                        record(sighting)
+                        record(sighting.iAmDeviceIdentifier[1], str(sighting.pduSource))
+
+            if config.mstp_station:
+                network, mac = map(int, config.mstp_station.split(":"))
+                hops = (str(router),) if router else (hop for number, hop in routes if number == network)
+                for hop in hops:
+                    address = f"{network}:{mac}@{hop}"
+                    if any(source == address for _, source in seen):
+                        continue
+                    # Read the Device object's actual instance without relying on I-Am.
+                    station = Device(4194303, "", (), address)
+                    identity = await self._read(app, station, "device,4194303", "object-identifier")
+                    if isinstance(identity, ObjectIdentifier) and str(identity[0]) == "device":
+                        record(identity[1], address)
 
             async def describe(device):
                 device = await self.device_metadata(app, device)
@@ -213,15 +247,67 @@ class IPAdapter(ObjectReader):
             # Some controllers return an empty name, which BACpypes3 rejects.
             return None
 
+    def prefer_indexed_inventory(self, device):
+        # A router can forward small replies even when a segmented Object_List stalls.
+        return self.routed_network(device) is not None
+
+    async def read_indexed_objects(self, client, device, object_id, count):
+        if not self.prefer_indexed_inventory(device):
+            async for identifier in super().read_indexed_objects(client, device, object_id, count):
+                yield identifier
+            return
+
+        batch_size = 16
+        for start in range(1, count + 1, batch_size):
+            indices = range(start, min(start + batch_size, count + 1))
+            references = [PropertyReference(propertyIdentifier="object-list", propertyArrayIndex=index)
+                          for index in indices]
+            result = await self._read_multiple_results(client, device, [(object_id, references)])
+            objects = {index: value for _, prop, index, value in result
+                       if str(prop) == "object-list" and isinstance(value, ObjectIdentifier)} if result else {}
+            for index in indices:
+                identifier = objects.get(index)
+                if identifier is None:
+                    identifier = await self._read(client, device, object_id, "object-list", index)
+                    if identifier is None:
+                        identifier = await self._read(client, device, object_id, "object-list", index)
+                yield identifier
+
+    async def read_point_fields(self, client, device, points):
+        # Keep routed replies small and send one request at a time on the trunk.
+        for batch in batched(points, 3):
+            if len(batch) == 1:
+                async for point, fields in super().read_point_fields(client, device, batch):
+                    yield point, fields
+                continue
+            requests = [(str(point.identifier), self.point_summary_properties(point)) for point in batch]
+            result = await self._read_multiple_results(client, device, requests)
+            fields_by_object = {}
+            for object_id, prop, _, value in result or ():
+                if value is not None and not isinstance(value, (ErrorRejectAbortNack, ErrorType)):
+                    fields_by_object.setdefault(str(object_id), {})[str(prop)] = value
+            for point in batch:
+                fields = fields_by_object.get(str(point.identifier))
+                if fields is None:
+                    fields = await self._multiple(
+                        client, device, str(point.identifier), self.point_summary_properties(point)
+                    )
+                yield point, fields
+
     @staticmethod
-    async def _multiple(app, device, object_id, props, *, typed=()):
+    async def _read_multiple_results(app, device, requests):
         try:
             result = await asyncio.wait_for(
-                app.read_property_multiple(device.address, [(object_id, list(props))]), timeout=2
+                app.read_property_multiple(device.address, requests), timeout=2
             )
         except (ErrorRejectAbortNack, TimeoutError, ValueError):
             return None
-        if not isinstance(result, list):
+        return result if isinstance(result, list) else None
+
+    @staticmethod
+    async def _multiple(app, device, object_id, props, *, typed=()):
+        result = await IPAdapter._read_multiple_results(app, device, [(object_id, list(props))])
+        if result is None:
             return None
         return {
             str(prop): IPAdapter.primitive_setting(value) if str(prop) in typed else value

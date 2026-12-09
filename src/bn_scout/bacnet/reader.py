@@ -7,7 +7,9 @@ from dataclasses import dataclass, replace
 from bacpypes3.primitivedata import Double, Real
 
 from bn_scout.changes import MissingProperty, Rejected
-from bn_scout.explorer import BINARY_OBJECT_TYPES, Device, ObjectIdentifier, Point, Property, binary_state_labels, state_label
+from bn_scout.explorer import (
+    BINARY_OBJECT_TYPES, DEFAULT_BINARY_STATES, Device, ObjectIdentifier, Point, Property, binary_state_labels, state_label,
+)
 
 
 BINARY_TEXT_PROPERTIES = ("inactive-text", "active-text")
@@ -73,6 +75,24 @@ class ObjectReader:
 
             return await self.read_across_links(devices, check)
 
+    async def read_present_values(self, selection, publish):
+        grouped = {}
+        for index, (device, point, present) in enumerate(selection):
+            grouped.setdefault(device, []).append((index, point, present))
+        async with self.read_client() as client:
+            async def read(device):
+                for index, point, present in grouped[device]:
+                    try:
+                        raw = await self._read(client, device, str(point.identifier), "present-value")
+                    except (OSError, TimeoutError, ValueError):
+                        raw = None
+                    reading = None if raw is None else self.format_property(
+                        "present-value", raw, present.units, states=present.states, state_text=present.state_text
+                    )
+                    publish((index, reading))
+
+            await self.read_across_links(grouped, read)
+
     async def probe_online(self, client, device):
         value = await self._read(client, device, f"device,{device.instance}", "object-identifier")
         return value is not None
@@ -121,14 +141,10 @@ class ObjectReader:
         async with (self.client() if client is None else nullcontext(client)) as client:
             object_id = f"device,{device.instance}"
             points = {}
-            unnamed = []
-            completed = 0
 
-            def advance(steps):
-                nonlocal completed
-                completed += steps
+            def progress(phase, completed, total):
                 if report_progress is not None:
-                    report_progress(completed, expected * 2)
+                    report_progress(phase, completed, total)
 
             def add(identifier):
                 if identifier is not None:
@@ -138,71 +154,79 @@ class ObjectReader:
                         point = Point(key, str(key), "")
                         points[key] = point
                         publish(point)
-                        unnamed.append(point)
-                        advance(1)
-                        return
-                # This slot has no distinct object whose name can be read.
-                advance(2)
 
             def update(point):
                 points[point.identifier] = point
                 publish(point)
 
-            bulk_available = True
-
-            async def load_names():
-                nonlocal bulk_available
-                bulk_available = await self._load_point_names(
-                    client, device, unnamed, update, bulk_available,
-                    attempted=lambda: advance(1)
-                )
-                unnamed.clear()
-
-            # A transient missed reply can affect both reads at the start of a scan.
-            # Retry once with live reads so a cached discovery count cannot complete an inventory.
+            # Retry with live reads so a cached discovery count cannot complete an inventory.
+            indices = (0, None) if self.prefer_indexed_inventory(device) else (None, 0)
             for _ in range(2):
-                objects = await self._read(client, device, object_id, "object-list")
-                if objects is not None:
-                    break
-                count = await self._read(client, device, object_id, "object-list", 0)
-                if count is not None:
+                for index in indices:
+                    value = await self._read(client, device, object_id, "object-list", index)
+                    if value is not None:
+                        break
+                if value is not None:
                     break
             else:
                 raise TimeoutError("The device did not return its object list.")
 
-            if objects is not None:
-                expected = len(objects)
-                advance(0)
-                for identifier in objects:
+            if index is None:
+                expected = len(value)
+                progress("inventory", 0, expected)
+                for completed, identifier in enumerate(value, 1):
                     add(identifier)
+                    progress("inventory", completed, expected)
             else:
-                expected = int(count)
-                advance(0)
-                for index in range(1, expected + 1):
-                    identifier = await self._read(client, device, object_id, "object-list", index)
+                expected = int(value)
+                progress("inventory", 0, expected)
+                completed = 0
+                async for identifier in self.read_indexed_objects(client, device, object_id, expected):
                     add(identifier)
-                    if len(unnamed) == 12:
-                        await load_names()
-            await load_names()
+                    completed += 1
+                    progress("inventory", completed, expected)
+            if points:
+                progress("details", 0, len(points))
+                await self._load_point_names(client, device, tuple(points.values()), update, progress)
             return PointScan(tuple(points.values()), expected)
 
-    async def _load_point_names(self, client, device, points, publish, bulk_available, *, attempted=None):
+    def prefer_indexed_inventory(self, device):
+        return False
+
+    async def read_indexed_objects(self, client, device, object_id, count):
+        for index in range(1, count + 1):
+            yield await self._read(client, device, object_id, "object-list", index)
+
+    @staticmethod
+    def point_summary_properties(point):
+        kind = point.identifier.object_type
+        properties = ("object-name", "description", "present-value", "units")
+        if kind.endswith("-value"):
+            properties += ("relinquish-default",)
+        if kind in BINARY_OBJECT_TYPES:
+            properties += BINARY_TEXT_PROPERTIES
+        elif kind.startswith("multi-state-"):
+            properties += ("state-text",)
+        return properties
+
+    async def read_point_fields(self, client, device, points):
+        bulk_available = True
         for point in points:
+            fields = await self._multiple(
+                client, device, str(point.identifier), self.point_summary_properties(point)
+            ) if bulk_available else None
+            bulk_available = fields is not None
+            yield point, fields
+
+    async def _load_point_names(self, client, device, points, publish, progress):
+        completed = 0
+        async for point, fields in self.read_point_fields(client, device, points):
             target = str(point.identifier)
             kind = point.identifier.object_type
             is_binary = kind in BINARY_OBJECT_TYPES
             is_multi_state = kind.startswith("multi-state-")
-            properties = ("object-name", "description", "present-value", "units")
-            if kind.endswith("-value"):
-                properties += ("relinquish-default",)
-            if is_binary:
-                properties += BINARY_TEXT_PROPERTIES
-            elif is_multi_state:
-                properties += ("state-text",)
-            fields = await self._multiple(client, device, target, properties) if bulk_available else None
-            if fields is None:
-                bulk_available = False
-                fields = {}
+            bulk_available = fields is not None
+            fields = fields if bulk_available else {}
             name = fields.get("object-name")
             if name is None:
                 name = await self._read(client, device, target, "object-name")
@@ -231,9 +255,8 @@ class ObjectReader:
                            if value is not None else None)
                 publish(replace(point, name=str(name), description=str(fields.get("description") or ""),
                                 present_value=summary, commandable=fields.get("relinquish-default") is not None))
-            if attempted is not None:
-                attempted()
-        return bulk_available
+            completed += 1
+            progress("details", completed, len(points))
 
     async def read_point_selection(self, selection):
         points = {}
@@ -400,7 +423,21 @@ class ObjectReader:
             properties += ("state-text", "number-of-states")
         return await self._multiple(client, target.device, str(target.point.identifier), properties, typed=values)
 
-    async def read_setting(self, client, target, *, fields=None):
+    async def read_template_setting(self, client, target, expected, *, check_write_mode=True):
+        object_id = str(target.point.identifier)
+        fields = await self.read_template_fields(client, target) or {}
+        name = fields.get("object-name") or await self._read(client, target.device, object_id, "object-name")
+        if name is None:
+            raise ValueError("Could not verify the object name.")
+        if str(name) != target.point.name:
+            raise ValueError("Object name or identity differs.")
+        if check_write_mode and target.property_id == "present-value":
+            if fields.get("relinquish-default") is not None:
+                raise ValueError("This point requires an explicit BACnet priority.")
+            await self.require_write_mode(client, target)
+        return await self.read_setting(client, target, fields=fields, expected=expected)
+
+    async def read_setting(self, client, target, *, fields=None, expected=None):
         device_setting = (target.point.identifier.object_type == "device"
                           and target.property_id in {"object-identifier", "object-name", "max-manager"})
         if not device_setting and target.property_id not in {"description", "present-value", "relinquish-default"}:
@@ -427,15 +464,33 @@ class ObjectReader:
             units = fields.get("units")
         else:
             units = await metadata("units")
+        if expected is not None and expected.units and units is None:
+            units = await self._read(client, target.device, object_id, "units")
+            if units is None:
+                raise ValueError("Could not verify units.")
         states = ()
         state_count = None
         if kind in BINARY_OBJECT_TYPES:
             labels = [await metadata(prop) for prop in BINARY_TEXT_PROPERTIES]
+            if expected is not None:
+                for index, label in enumerate(expected.states):
+                    if index < len(labels) and not labels[index] and label != DEFAULT_BINARY_STATES[index]:
+                        labels[index] = await self._read(client, target.device, object_id, BINARY_TEXT_PROPERTIES[index])
+                        if not labels[index]:
+                            raise ValueError("Could not verify state labels.")
             states = binary_state_labels(*labels)
         elif kind.startswith("multi-state-"):
             states = multi_state_labels(await metadata("state-text"))
+            count = fields.get("number-of-states")
+            incomplete = isinstance(count, int) and len(states) < count
+            if expected is not None and expected.states and (not states or incomplete):
+                states = multi_state_labels(await self._read(client, target.device, object_id, "state-text"))
+                if not states or (isinstance(count, int) and len(states) < count):
+                    raise ValueError("Could not verify state labels.")
             if not states:
                 count = await metadata("number-of-states")
+                if count is None and expected is not None and expected.state_count is not None:
+                    count = await self._read(client, target.device, object_id, "number-of-states")
                 if not isinstance(count, int) or count < 1:
                     raise ValueError("The controller did not report its state count.")
                 state_count = int(count)
