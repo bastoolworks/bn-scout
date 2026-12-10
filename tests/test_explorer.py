@@ -83,9 +83,17 @@ def test_offline_explorer_read_cancel_and_reopen():
         ]
         toolbar = window.centralWidget().layout().itemAt(0).layout()
         assert toolbar.itemAt(0).widget() is window.connect_button
-        assert [toolbar.itemAt(i).widget().text() for i in range(toolbar.count() - 1)] == [
-            "Connect", "Refresh whole tree", "Templates",
-        ]
+        assert toolbar.itemAt(1).widget() is window.ai_access_button
+        assert window.connect_button.text() == "Connect"
+        assert window.connect_button.menu().actions()[-1] is window.disconnect_action
+        assert window.disconnect_action.text() == "Disconnect" and not window.disconnect_action.isEnabled()
+        assert not window.ai_access_button.isEnabled()
+        assert window.ai_access_button.height() == window.connect_button.height()
+        assert window.details_header.indexOf(window.library_button) == window.details_header.indexOf(window.capture_button) + 1
+        tree_layout = window.tree.parentWidget().layout()
+        tree_actions = tree_layout.itemAt(tree_layout.indexOf(window.tree) + 1).layout()
+        assert tree_actions.itemAt(0).widget() is window.clear_tree_button
+        assert tree_actions.itemAt(1).widget() is window.refresh_button
         window.open_demo_action.trigger()
         root = window.tree.topLevelItem(0)
         assert root.childCount() == 2
@@ -248,6 +256,18 @@ def test_monitoring_add_sample_change_interval_remove_and_reopen(tmp_path, monke
         assert window.monitoring.table.rowCount() == 1
         remaining = next(iter(window.monitoring.entries.values()))
         remaining.tick.setCheckState(Qt.CheckState.Unchecked)
+        finish_sample.clear()
+        sampling.clear()
+        window.sample_monitoring()
+        wait_for(sampling.is_set)
+        window.disconnect_action.trigger()
+        wait_for(lambda: window.status_job is None)
+        assert window.live is None and not window.monitor_timer.isActive()
+        assert window.scan_status.text() == "Disconnected."
+        assert window.tree.currentItem() is root and root.text(1) == "Unknown"
+        assert window.point_for(window.point_item(root, second.identifier)) == second
+        assert window.monitoring.table.rowCount() == 1 and len(remaining.history) == 2
+        assert remaining.value.text() == "20 °C (cached)"
         window.project_path = tmp_path / "watch-list.bnscout"
         assert window.save_project()
         saved_path = str(window.project_path)
@@ -562,6 +582,7 @@ def test_clear_tree_removes_discovery_before_reconnecting(tmp_path):
     window = ExplorerWindow(settings=settings)
     window.show()
     try:
+        connection_width = window.connect_button.width()
         old_device = DemoAdapter().device
         root = window.add_device(old_device)
         window.add_point(root, old_device.points[0])
@@ -579,11 +600,17 @@ def test_clear_tree_removes_discovery_before_reconnecting(tmp_path):
         assert not window.tree_filter.text() and not window.scan_status.text()
         assert window.live is None and window.dirty
         assert window.connect_button.isEnabled() and not window.clear_tree_button.isEnabled()
+        assert window.connect_button.text() == "Connect" and window.connect_button.width() == connection_width
+        assert not window.ai_access_button.isEnabled() and not window.ai_action.isEnabled()
 
         window.connect_live(AcceptedDialog, DiscoveryAdapter, "ip")
         wait_for(lambda: window.job is None)
         assert list(window.devices) == [(fresh_device.instance, fresh_device.address)]
         assert window.clear_tree_button.isEnabled()
+        assert window.connect_button.text() == "Connected" and window.connect_button.width() == connection_width
+        assert "#217249" in window.connect_button.styleSheet()
+        assert window.ai_access_button.isEnabled() and window.ai_action.isEnabled()
+        assert window.disconnect_action.isEnabled()
     finally:
         window.dirty = False
         window.close()

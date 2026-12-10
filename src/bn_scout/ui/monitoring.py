@@ -194,6 +194,11 @@ class MonitoringPane(QSplitter):
         self.point_pages.setCurrentIndex(0)
         self.trend.reset_view()
 
+    def pause(self):
+        for entry in self.entries.values():
+            entry.value.setText(f"{entry.history[-1].display} (cached)" if entry.history else "Paused")
+            entry.value.setToolTip("Connect to resume live monitoring.")
+
     def record(self, entry, reading):
         if self.entries.get(self.key(entry.device, entry.point)) is not entry:
             return

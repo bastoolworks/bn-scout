@@ -4,6 +4,7 @@ import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from ipaddress import IPv4Interface
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from tempfile import TemporaryDirectory
@@ -19,6 +20,7 @@ from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 
 from bn_scout import local_ipc
+from bn_scout.bacnet.ip import IPConnection
 from bn_scout.bacnet.reader import PointScan
 from bn_scout.changes import Setting
 from bn_scout.explorer import Device, ObjectIdentifier, Point, Property
@@ -54,10 +56,21 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     point = Point(ObjectIdentifier("analog-value", 1), "Setpoint", "")
     slow_scan = Event()
+    write_results_closed = Event()
     decisions = SimpleQueue()
     writes = []
 
+    class AcceptedDialog:
+        connection = IPConnection(IPv4Interface("192.0.2.5/24"), 47808)
+
+        def __init__(self, _parent, _previous):
+            pass
+
+        def exec(self):
+            return True
+
     class Adapter:
+        label = "BACnet/IP"
         value = 21.5
 
         @asynccontextmanager
@@ -127,6 +140,9 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
         transport = StdioServerParameters(command=sys.executable, args=["-c", script, folder, address])
         window = ExplorerWindow(settings=settings)
         adapter = window.live = Adapter()
+        window.update_actions()
+        access_width = window.ai_access_button.width()
+        assert window.ai_access_button.text() == "AI Access Off"
         window.change_tools.library = tmp_path / "templates.sqlite3"
 
         def answer_preview():
@@ -135,6 +151,7 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                 return
             if dialog.windowTitle() == "Write results":
                 dialog.accept()
+                write_results_closed.set()
             elif dialog.windowTitle() == "Preview changes":
                 try:
                     approve = decisions.get_nowait()
@@ -162,6 +179,10 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                             return result
                         await asyncio.sleep(0.02)
                     raise AssertionError("Job did not finish")
+
+                async def wait_for_write_results():
+                    assert await asyncio.to_thread(write_results_closed.wait, 2)
+                    write_results_closed.clear()
 
                 assert (await client.call_tool("discover", {})).is_error
                 enable_requested.set()
@@ -222,6 +243,7 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                 decisions.put(True)
                 assert (await finish(plan["job_id"]))["items"][0]["outcome"] == "Verified"
                 assert writes == [22]
+                await wait_for_write_results()
 
                 comparison = await call("compare_template", name="Baseline", devices=[target])
                 assert (await finish(comparison["job_id"]))["items"][0]["old"]["value"] == 22
@@ -230,6 +252,7 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                 decisions.put(True)
                 assert (await finish(comparison["job_id"]))["items"][0]["outcome"] == "Verified"
                 assert writes == [22, 21.5]
+                await wait_for_write_results()
 
                 plan = await proposal()
                 await finish(plan["job_id"])
@@ -238,6 +261,7 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                 decisions.put(True)
                 assert (await finish(plan["job_id"]))["items"][0]["outcome"] == "Review again"
                 assert writes == [22, 21.5]
+                await wait_for_write_results()
 
                 slow_scan.set()
                 running = await call("scan_points", **target)
@@ -256,8 +280,11 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                 while not future.done() and monotonic() < deadline:
                     app.processEvents()
                     if enable_requested.is_set() and not enabled.is_set():
-                        window.ai_action.setChecked(True)
+                        window.ai_access_button.click()
                         assert window.ai_access.endpoint.isListening()
+                        assert window.ai_action.isChecked()
+                        assert window.ai_access_button.text() == "AI Access On"
+                        assert window.ai_access_button.width() == access_width
                         enabled.set()
                     QTest.qWait(5)
                 future.result(timeout=1)
@@ -265,8 +292,23 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                 assert window.selected_point() is None
                 entry = tomllib.loads((codex_home / "config.toml").read_text())["mcp_servers"]["bn-scout"]
                 assert entry == {"command": sys.executable, "args": ["-m", "bn_scout.mcp_server"]}
-                window.clear_tree()
+                window.disconnect_action.trigger()
+                assert window.tree.topLevelItemCount() == 1
                 assert not window.ai_access.jobs
+                assert not window.ai_access.endpoint.isListening()
+                assert window.ai_access_button.isChecked() and not window.ai_access_button.isEnabled()
+                assert window.ai_access_button.text() == "AI Access On"
+                assert settings.value("ai/enabled", False, type=bool)
+                window.clear_tree()
+                window.connect_live(AcceptedDialog, lambda _connection: adapter, "ip")
+                assert window.ai_access.endpoint.isListening()
+                assert window.ai_access_button.isChecked() and window.ai_access_button.isEnabled()
+                window.ai_action.trigger()
+                assert not window.ai_access_button.isChecked()
+                assert window.ai_access_button.text() == "AI Access Off"
+                assert window.ai_access_button.width() == access_width
+                assert not window.ai_access.endpoint.isListening()
+                assert not settings.value("ai/enabled", True, type=bool)
             finally:
                 window.dirty = False
                 window.close()
