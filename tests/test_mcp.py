@@ -13,7 +13,7 @@ from time import monotonic
 from uuid import uuid4
 
 import pytest
-from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtCore import QObject, QSettings, QTimer, Signal
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 from mcp import Client
@@ -24,6 +24,7 @@ from bn_scout.bacnet.ip import IPConnection
 from bn_scout.bacnet.reader import PointScan
 from bn_scout.changes import Setting
 from bn_scout.explorer import Device, ObjectIdentifier, Point, Property
+from bn_scout.ui.ai_access import AIAccess
 from bn_scout.ui.window import ExplorerWindow
 
 
@@ -46,6 +47,21 @@ def test_packaged_mcp_advertises_tools():
             assert {tool.name for tool in tools.tools} == TOOLS
 
     asyncio.run(asyncio.wait_for(exercise(), 35))
+
+
+def test_mcp_acknowledged_cancellation_takes_precedence_over_worker_error():
+    class Job(QObject):
+        finished = Signal()
+
+    app = QApplication.instance() or QApplication([])
+    access = AIAccess(None)
+    job = Job()
+    job.ai_id = "scan"
+    job.ai_state = "failed"
+    access.jobs[job.ai_id] = {"operation": "scan_points", "state": "cancelling", "error": "Read failed."}
+    job.finished.connect(access.finished)
+    job.finished.emit()
+    assert access.job_status(job.ai_id) == {"operation": "scan_points", "state": "cancelled"}
 
 
 def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, monkeypatch):
@@ -267,7 +283,8 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                 running = await call("scan_points", **target)
                 assert (await client.call_tool("discover", {})).is_error
                 assert (await call("cancel_job", **running))["state"] == "cancelling"
-                assert (await finish(running["job_id"]))["state"] == "cancelled"
+                cancelled = await finish(running["job_id"])
+                assert cancelled["state"] == "cancelled" and "error" not in cancelled, cancelled
 
         enable_requested, enabled = Event(), Event()
         dialog_timer = QTimer(window)

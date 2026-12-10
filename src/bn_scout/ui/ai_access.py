@@ -373,8 +373,8 @@ class AIAccess(QObject):
             raise ValueError("This AI job is no longer running.")
         if job.writing:
             raise ValueError("An approved write must finish verification.")
-        self.window.cancel_read()
         record["state"] = "cancelling"
+        self.window.cancel_read()
         return {"state": "cancelling"}
 
     def record_for_sender(self):
@@ -446,5 +446,11 @@ class AIAccess(QObject):
     def finished(self):
         job = self.sender()
         record = self.jobs.get(job.ai_id)
-        if record is not None and record["state"] in {"running", "cancelling"}:
+        if record is None:
+            return
+        if record["state"] == "cancelling":
+            record["state"] = "cancelled"
+            record.pop("error", None)
+            record.pop("items", None)
+        elif record["state"] == "running":
             record["state"] = getattr(job, "ai_state", "cancelled")
