@@ -20,8 +20,10 @@ from bn_scout.bacnet.ip import IPAdapter
 from bn_scout.bacnet.reader import DeviceProperties
 from bn_scout.bacnet.serial import SerialAdapter
 from bn_scout.changes import Target, command_priority_values, parse_device_instance, write_selected, write_value
+from bn_scout.codex_config import register_codex
 from bn_scout.explorer import BINARY_OBJECT_TYPES, DemoAdapter, Device, Point, Property, binary_state_labels
 from bn_scout.project import MonitoringSelection, Project, connection_data, connection_from_data, load_project, save_project
+from bn_scout.ui.ai_access import AIAccess
 from bn_scout.ui.change_tools import ChangeTools
 from bn_scout.ui.connection import IPDialog, SerialDialog
 from bn_scout.ui.details_table import DetailsTable
@@ -39,7 +41,7 @@ from bn_scout.ui.scan_progress import ScanProgress
 
 DEVICE_OBJECT_ROLE = Qt.ItemDataRole.UserRole + 1
 SCAN_OPERATIONS = {"discover", "refresh", "points"}
-PROGRESS_OPERATIONS = SCAN_OPERATIONS | {"template-capture", "custom", "inline-write", "multi-write"}
+PROGRESS_OPERATIONS = SCAN_OPERATIONS | {"template-capture", "custom", "inline-write", "multi-write", "mcp-read"}
 SELECTION_READS = {"read", "device-read", "multi-read"}
 DIRECT_VALUE_TYPES = {
     "analog-value", "binary-value", "multi-state-value", "integer-value", "positive-integer-value",
@@ -226,6 +228,10 @@ class ExplorerWindow(QMainWindow):
         self.open_demo_action = settings_menu.addAction("Open Demo", self.open_demo)
         settings_menu.addAction("MS/TP status interval…", self.configure_status_interval)
         settings_menu.addAction("Monitoring sample time…", self.configure_monitor_interval)
+        self.ai_access = AIAccess(self)
+        self.ai_action = settings_menu.addAction("AI access")
+        self.ai_action.setCheckable(True)
+        self.ai_action.toggled.connect(self.set_ai_access)
         self.monitor_timer = QTimer(self)
         interval = self.settings.value("monitoring/sample-seconds", 5, type=int)
         self.monitor_timer.setInterval(1000 * (interval if 1 <= interval <= 3600 else 5))
@@ -261,6 +267,33 @@ class ExplorerWindow(QMainWindow):
         self.capture_button.clicked.connect(self.change_tools.capture)
         self.library_button.clicked.connect(self.change_tools.show_library)
         self.new_project()
+        if self.settings.value("ai/enabled", False, type=bool):
+            with QSignalBlocker(self.ai_action):
+                self.ai_action.setChecked(True)
+            self.set_ai_access(True, register=False)
+
+    def set_ai_access(self, enabled, *, register=True):
+        if enabled:
+            try:
+                self.ai_access.endpoint.start()
+            except OSError as error:
+                self.status.setText(f"Could not enable AI access. {error}")
+                with QSignalBlocker(self.ai_action):
+                    self.ai_action.setChecked(False)
+                return
+            if register:
+                try:
+                    added = register_codex()
+                except (OSError, ValueError) as error:
+                    self.status.setText(f"AI access enabled. Codex setup could not finish. {error}")
+                else:
+                    message = ("AI access enabled. Restart Codex to load BN-Scout." if added
+                               else "AI access enabled. BN-Scout is already registered with Codex.")
+                    self.status.setText(message)
+        else:
+            self.ai_access.stop()
+            self.status.setText("AI access disabled.")
+        self.settings.setValue("ai/enabled", enabled)
 
     def invalidate_read(self):
         self.generation += 1
@@ -330,6 +363,7 @@ class ExplorerWindow(QMainWindow):
 
     def reset_inventory(self):
         self.invalidate_read()
+        self.ai_access.reset()
         self.reset_monitoring()
         self.demo = False
         self.setWindowTitle(APP_NAME)
@@ -449,6 +483,7 @@ class ExplorerWindow(QMainWindow):
                 if not self.can_replace_project():
                     return
                 self.reset_project()
+            self.ai_access.reset()
             self.live = adapter_type(dialog.connection)
             self.saved_connection = dialog.connection
             self.settings.setValue(f"connection/{kind}", json.dumps(connection_data(dialog.connection)))
@@ -1526,7 +1561,8 @@ class ExplorerWindow(QMainWindow):
         self.scan_cancel_button.setText("Cancel scan" if scanning else "Cancel")
         self.scan_cancel_button.setVisible(show_progress and can_cancel)
 
-    def start_operation(self, kind, operation, message, *, timeout, completed=None, progress=None, writing=False):
+    def start_operation(self, kind, operation, message, *, timeout, completed=None, progress=None,
+                        writing=False, on_start=None):
         if self.job is not None:
             return
         job = Operation(operation, self, timeout=timeout)
@@ -1549,12 +1585,15 @@ class ExplorerWindow(QMainWindow):
             self.scan_progress.reset_scan()
         self.set_operation_status(kind, message)
         self.update_actions()
+        if on_start is not None:
+            on_start(job)
         if self.status_job is None:
             job.start()
         else:
             self.pause_status_check()
+        return job
 
-    def discover(self):
+    def discover(self, *, on_start=None):
         if self.live is not None:
             adapter = self.live
             previous = [self.device_for(root) for root in self.devices.values()]
@@ -1571,7 +1610,8 @@ class ExplorerWindow(QMainWindow):
                         publish((device, "Unknown"))
                 return devices
 
-            self.start_operation("discover", discover_and_check, "Discovering BACnet devices…", timeout=180)
+            return self.start_operation("discover", discover_and_check, "Discovering BACnet devices…",
+                                        timeout=180, on_start=on_start)
 
     def update_selection(self):
         if self.multi_items or self.selected_point() is not None:
@@ -1587,7 +1627,7 @@ class ExplorerWindow(QMainWindow):
             self.scan_points_for(item)
             item.setExpanded(True)
 
-    def scan_points_for(self, item, *, completed=None):
+    def scan_points_for(self, item, *, completed=None, on_start=None):
         if self.live is None or self.job is not None:
             return
         device = self.device_for(item)
@@ -1595,14 +1635,15 @@ class ExplorerWindow(QMainWindow):
         key = (device.instance, device.address)
         self.loaded_devices.discard(key)
         self.partial_inventories.add(key)
-        self.start_operation(
+        job = self.start_operation(
             "points", lambda publish: adapter.scan_points(
                 device, publish, report_progress=lambda phase, done, total: publish((phase, done, total))
             ),
             f"Reading the object list from {device.name}…", timeout=max(180, 2 * (device.point_count or 0)),
-            completed=completed,
+            completed=completed, on_start=on_start,
         )
-        self.job.device_key = key
+        job.device_key = key
+        return job
 
     def start_read(self, *, refresh_all=False):
         if self.job is not None:
@@ -1898,6 +1939,7 @@ class ExplorerWindow(QMainWindow):
             return
         self.status_timer.stop()
         self.monitor_timer.stop()
+        self.ai_access.stop()
         if self.status_job is not None:
             self.pause_status_check()
             self.status_job.wait()

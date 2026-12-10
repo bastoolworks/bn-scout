@@ -259,6 +259,30 @@ async def read_targets(adapter, targets):
     return tuple(settings)
 
 
+async def validate_point_write(adapter, client, target):
+    name = await adapter._read(client, target.device, str(target.point.identifier), "object-name")
+    if name is None or str(name) != target.point.name:
+        raise ValueError("The live point name does not match the inventory.")
+    await adapter.require_write_mode(client, target)
+
+
+async def plan_settings(adapter, requests, publish):
+    changes, blocked = [], []
+    async with adapter.client() as client:
+        for completed, (target, value, units) in enumerate(requests, 1):
+            try:
+                await validate_point_write(adapter, client, target)
+                old = await adapter.read_setting(client, target)
+                if units is not None and property_units(units) != old.units:
+                    raise ValueError(f"The controller reports units {old.units or '(none)'}.")
+                new = None if value is None else old.parse(value)
+                changes.append(Change(target, old, replace(old, value=new)))
+            except (OSError, TimeoutError, ValueError, Rejected) as error:
+                blocked.append(f"{target.label} · {error}")
+            publish((completed, len(requests)))
+    return tuple(changes), tuple(blocked)
+
+
 async def write_value(adapter, target, value, *, expected_states=(), expected_kind="enumerated"):
     async with adapter.client() as client:
         current = await adapter.read_setting(client, target)

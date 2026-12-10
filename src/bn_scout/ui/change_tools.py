@@ -177,7 +177,7 @@ class ChangeTools:
         layout.addWidget(buttons)
         return picker.currentData() if dialog.exec() else None
 
-    def confirm_changes(self, changes, blocked=(), template=None):
+    def confirm_changes(self, changes, blocked=(), template=None, *, on_start=None, review_note="", validate=None):
         window = self.window
         adapter = window.live
         if adapter is None:
@@ -186,6 +186,8 @@ class ChangeTools:
         note = f"{len(changed)} changes · {len(changes) - len(changed)} unchanged · {len(blocked)} blocked"
         if blocked:
             note += "\n" + "\n".join(blocked)
+        if review_note:
+            note = f"{review_note}\n\n{note}"
         if not changed:
             self.warn(note)
             return
@@ -211,7 +213,8 @@ class ChangeTools:
             table_rows.append(row)
         selection = {"include_rows": True} if template is not None else {}
         picked = self.table("Preview changes", ("Point", "Property", "New value",
-                            *(f"{name} ({instance})" for instance, _, name in targets)),
+                            *(f"{name} ({instance}) · {address}" if review_note else f"{name} ({instance})"
+                              for instance, address, name in targets)),
                             table_rows, note=note, accept="Write changes", fixed_columns=3, center_values=True,
                             **selection)
         if not picked:
@@ -247,11 +250,12 @@ class ChangeTools:
             window.scan_status.setText(f"Writing and verifying… {completed} of {len(changed)} processed.")
 
         apply = (partial(verify_template_changes, adapter, template, changed) if template is not None
-                 else partial(verify_changes, adapter, changed))
-        window.start_operation("custom", apply,
+                 else partial(verify_changes, adapter, changed, validate=validate))
+        job = window.start_operation("custom", apply,
                                "Writing and verifying changes…", timeout=max(90, len(changed) * 18),
-                               completed=results, progress=row_progress, writing=True)
+                               completed=results, progress=row_progress, writing=True, on_start=on_start)
         window.scan_progress.set_work(0, len(changed))
+        return job
 
     def capture(self):
         window = self.window
@@ -279,10 +283,7 @@ class ChangeTools:
         window = self.window
         device = window.device_for(root)
         points = window.points_for(root)
-        denied = frozenset((identifier, prop) for instance, address, identifier, prop in window.read_only_properties
-                           if (instance, address) == (device.instance, device.address))
-        candidates = tuple(point for point in points if (prop := template_value_property(point)) is not None
-                           and (point.identifier, prop) not in denied)
+        candidates, denied = self.capture_candidates(device, points)
         if not candidates:
             self.warn("This device has no points eligible for template capture.")
             return
@@ -321,6 +322,16 @@ class ChangeTools:
         capture = partial(make_template, window.live, device, candidates, name, denied=denied)
         window.start_operation("template-capture", capture, "Reading live template values…",
                                timeout=max(180, len(candidates) * 15), completed=save)
+
+    def capture_candidates(self, device, points):
+        denied = frozenset((identifier, prop) for instance, address, identifier, prop in self.window.read_only_properties
+                           if (instance, address) == (device.instance, device.address))
+        candidates = tuple(point for point in points if (prop := template_value_property(point)) is not None
+                           and (point.identifier, prop) not in denied)
+        return candidates, denied
+
+    def templates(self):
+        return self.window.project_templates | {item.name: item for item in list_templates(self.library)}
 
     def choose_points(self, device, candidates, entries):
         live = {entry.identifier: entry for entry in entries}
