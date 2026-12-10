@@ -6,10 +6,10 @@ BACnet Scout is a BACnet explorer developed to streamline commissioning. In addi
 
 ## Downloads
 
-Current preview · `v0.1.0-preview.8`
+Current preview · `v0.1.0-preview.9`
 
-- [Download macOS (Apple Silicon)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.8/BN-Scout-v0.1.0-preview.8-macos-arm64.zip)
-- [Download Windows (x64)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.8/BN-Scout-v0.1.0-preview.8-windows-x64.zip)
+- [Download macOS (Apple Silicon)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.9/BN-Scout-v0.1.0-preview.9-macos-arm64.zip)
+- [Download Windows (x64)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.9/BN-Scout-v0.1.0-preview.9-windows-x64.zip)
 
 [View all releases](https://github.com/bastoolworks/bn-scout/releases)
 
@@ -112,12 +112,12 @@ python -m PyInstaller --noconfirm --windowed --name BN-Scout --paths src --colle
 
 The macOS output is `dist/BN-Scout.app`. On Windows, the expected output is `dist/BN-Scout/BN-Scout.exe`. Keep the Windows output folder together.
 
-## Build a private GitHub prerelease
+## Build a GitHub prerelease
 
 From an authenticated GitHub CLI session with repository write access, run the workflow on `main` with a new preview tag.
 
 ```sh
-gh workflow run desktop-release.yml --repo bastoolworks/bn-scout --ref main -f tag=v0.1.0-preview.9
+gh workflow run desktop-release.yml --repo bastoolworks/bn-scout --ref main -f tag=v0.1.0-preview.10
 ```
 
 The same command works from an SSH terminal with `gh` installed and authenticated. Pushes do not trigger a release. The workflow tests and builds on Windows x64 and Apple Silicon macOS, launches the extracted packages in offline demo mode, then attaches the ZIPs and SHA-256 checksums to a [GitHub prerelease](https://github.com/bastoolworks/bn-scout/releases). Use a new tag for each preview. Check the release notes for signing status and hardware coverage.
