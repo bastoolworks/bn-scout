@@ -2,7 +2,7 @@
 
 <img src="src/bn_scout/assets/icon.svg" alt="BN-Scout app icon" width="112" height="112">
 
-BACnet Scout (BN-Scout) is a local desktop tool for exploring BACnet networks, diagnosing building systems and commissioning controllers.
+BACnet Scout is a BACnet explorer developed to streamline commissioning. In addition to the standard features, it saves time by letting you create configuration templates for BACnet controllers and reuse them for similar applications. Interact with it normally or let your AI agent control BACnet Scout via MCP to assist with configuration or monitor and analyse device status.
 
 ## Downloads
 
@@ -17,12 +17,10 @@ Extract the ZIP, then open `BN-Scout.app` on macOS or run `BN-Scout.exe` from th
 
 ## Capabilities
 
-- Discover local and routed BACnet devices over BACnet/IP or through a USB RS-485 adapter on an MS/TP trunk.
-- Browse device properties, points and live values. Check device status and refresh a device or the whole tree.
-- Edit supported properties on one or more points. Verify writes by reading back values and report failures.
-- View the priority array for commandable points and write or clear a priority slot.
-- Capture selected settings in reusable templates. Import and export templates, and preview changes before applying them to compatible devices.
-- Save projects and reopen device lists and cached readings offline.
+- Discover devices over BACnet/IP and MS/TP.
+- Monitor live point values and plot trends.
+- Create and reuse templates to configure compatible BACnet controllers.
+- Enable AI access to let your agent diagnose and monitor devices and propose configuration changes for your approval.
 
 ## How to use
 
@@ -32,7 +30,7 @@ Extract the ZIP, then open `BN-Scout.app` on macOS or run `BN-Scout.exe` from th
   The PC MAC defaults to 0 for a new connection. If station 0 is occupied, choose another free MAC.
   Devices reached through a discovered router appear beneath it.
 
-**Connect** starts discovery. Expand a device to load its points or select **Update** to reread the current selection. Double-click a point name to open its properties. Use the eye icon to inspect differing values in a multi-selection. For a commandable value, open **…** to inspect the priority array and choose a slot. The default write priority is 16.
+**Connect** starts discovery. Choose **Connected → Disconnect** to stop live activity and keep the device tree and trend history. Expand a device to load its points or select **Update** to reread the current selection. Double-click a point name to open its properties. Use the eye icon to inspect differing values in a multi-selection. For a commandable value, open **…** to inspect the priority array and choose a slot. The default write priority is 16.
 
 **Create template** reads live settings from the selected device and shows them before you choose what to capture. Enter a new name or choose an existing template to replace after review. In **Templates**, use **View template** to inspect saved settings or **Apply to selection** to compare with live devices. Tick **Include** for the preview rows to write. Each tick applies to the eligible differences on that row across the selected devices. **File → Save Project** stores discovery results and connection details in a `.bnscout` file. Existing `.bsscout` projects still open.
 
@@ -40,7 +38,7 @@ Right-click a point or use the trend icon beside its **Present value** to add it
 
 ## AI access
 
-Open the intended project, connect to BACnet, and enable **Settings → AI access**. The bundled
+Open the intended project, connect to BACnet, and click **AI Access Off** next to **Connected** to turn it on. The bundled
 `bn-scout-mcp` helper uses the desktop app's active connection and job queue.
 
 - Discover devices, read live point settings, check reachability, and inspect active errors.

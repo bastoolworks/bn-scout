@@ -47,6 +47,15 @@ DIRECT_VALUE_TYPES = {
     "analog-value", "binary-value", "multi-state-value", "integer-value", "positive-integer-value",
 }
 COMMANDABLE_OUTPUT_TYPES = {"analog-output", "binary-output", "multi-state-output", "lighting-output", "binary-lighting-output"}
+CONNECTED_BUTTON_STYLE = """
+    QPushButton { background-color: #217249; color: white; }
+    QPushButton:disabled { background-color: #547b66; color: white; }
+"""
+AI_ACCESS_BUTTON_STYLE = """
+    QPushButton { background-color: transparent; border-color: #9faab6; color: #30363a; }
+    QPushButton:checked { background-color: #e2efff; border-color: #87a9d2; color: #193e64; }
+    QPushButton:disabled { background-color: #eceff2; border-color: #c9ced4; color: #666c71; }
+"""
 
 
 class ExplorerWindow(QMainWindow):
@@ -85,6 +94,10 @@ class ExplorerWindow(QMainWindow):
         self.selection_count = QLabel()
         self.connect_button = QPushButton("Connect")
         self.connect_button.setProperty("primary", True)
+        self.ai_access_button = QPushButton("AI Access Off")
+        self.ai_access_button.setCheckable(True)
+        self.ai_access_button.setAccessibleName("AI Access")
+        self.ai_access_button.setStyleSheet(AI_ACCESS_BUTTON_STYLE)
         self.refresh_button = QPushButton("Refresh whole tree")
         self.update_button = QToolButton()
         self.update_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload))
@@ -124,7 +137,10 @@ class ExplorerWindow(QMainWindow):
         tree_layout.addWidget(self.tree)
         self.clear_tree_button = QPushButton("Clear tree")
         self.clear_tree_button.clicked.connect(self.clear_tree)
-        tree_layout.addWidget(self.clear_tree_button)
+        tree_actions = QHBoxLayout()
+        tree_actions.addWidget(self.clear_tree_button)
+        tree_actions.addWidget(self.refresh_button)
+        tree_layout.addLayout(tree_actions)
         tree_layout.addWidget(self.selection_count)
         detail_pane = QWidget()
         pane = QVBoxLayout(detail_pane)
@@ -140,6 +156,7 @@ class ExplorerWindow(QMainWindow):
         heading.addWidget(self.update_button)
         heading.addStretch()
         heading.addWidget(self.capture_button)
+        heading.addWidget(self.library_button)
         pane.addLayout(heading)
         self.detail_pages = QStackedWidget()
         self.detail_pages.addWidget(self.details)
@@ -160,8 +177,7 @@ class ExplorerWindow(QMainWindow):
 
         toolbar = QHBoxLayout()
         toolbar.addWidget(self.connect_button)
-        toolbar.addWidget(self.refresh_button)
-        toolbar.addWidget(self.library_button)
+        toolbar.addWidget(self.ai_access_button)
         toolbar.addStretch()
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -232,6 +248,7 @@ class ExplorerWindow(QMainWindow):
         self.ai_action = settings_menu.addAction("AI access")
         self.ai_action.setCheckable(True)
         self.ai_action.toggled.connect(self.set_ai_access)
+        self.ai_access_button.toggled.connect(self.set_ai_access)
         self.monitor_timer = QTimer(self)
         interval = self.settings.value("monitoring/sample-seconds", 5, type=int)
         self.monitor_timer.setInterval(1000 * (interval if 1 <= interval <= 3600 else 5))
@@ -245,7 +262,20 @@ class ExplorerWindow(QMainWindow):
         connections = QMenu(self.connect_button)
         connections.addAction("BACnet/IP", lambda: self.connect_live(IPDialog, IPAdapter, "ip"))
         connections.addAction("Direct MS/TP", lambda: self.connect_live(SerialDialog, SerialAdapter, "serial"))
+        connections.addSeparator()
+        self.disconnect_action = connections.addAction("Disconnect", self.disconnect_live)
         self.connect_button.setMenu(connections)
+        connect_size = self.connect_button.sizeHint()
+        self.connect_button.setText("Connected")
+        self.connect_button.setStyleSheet(CONNECTED_BUTTON_STYLE)
+        self.connect_button.setFixedSize(connect_size.expandedTo(self.connect_button.sizeHint()))
+        self.connect_button.setText("Connect")
+        self.connect_button.setStyleSheet("")
+        access_width = self.ai_access_button.sizeHint().width()
+        self.ai_access_button.setText("AI Access On")
+        self.ai_access_button.setFixedSize(max(access_width, self.ai_access_button.sizeHint().width()),
+                                         self.connect_button.height())
+        self.ai_access_button.setText("AI Access Off")
         self.refresh_button.clicked.connect(self.refresh_tree)
         self.timer = QTimer(self)
         self.timer.setInterval(500)
@@ -267,19 +297,23 @@ class ExplorerWindow(QMainWindow):
         self.capture_button.clicked.connect(self.change_tools.capture)
         self.library_button.clicked.connect(self.change_tools.show_library)
         self.new_project()
-        if self.settings.value("ai/enabled", False, type=bool):
-            with QSignalBlocker(self.ai_action):
-                self.ai_action.setChecked(True)
-            self.set_ai_access(True, register=False)
+
+    def set_ai_access_checked(self, checked):
+        for control in (self.ai_access_button, self.ai_action):
+            with QSignalBlocker(control):
+                control.setChecked(checked)
+        self.ai_access_button.setText("AI Access On" if checked else "AI Access Off")
 
     def set_ai_access(self, enabled, *, register=True):
+        if self.live is None:
+            self.set_ai_access_checked(self.settings.value("ai/enabled", False, type=bool))
+            return
         if enabled:
             try:
                 self.ai_access.endpoint.start()
             except OSError as error:
                 self.status.setText(f"Could not enable AI access. {error}")
-                with QSignalBlocker(self.ai_action):
-                    self.ai_action.setChecked(False)
+                self.set_ai_access_checked(False)
                 return
             if register:
                 try:
@@ -294,6 +328,7 @@ class ExplorerWindow(QMainWindow):
             self.ai_access.stop()
             self.status.setText("AI access disabled.")
         self.settings.setValue("ai/enabled", enabled)
+        self.set_ai_access_checked(enabled)
 
     def invalidate_read(self):
         self.generation += 1
@@ -363,7 +398,7 @@ class ExplorerWindow(QMainWindow):
 
     def reset_inventory(self):
         self.invalidate_read()
-        self.ai_access.reset()
+        self.ai_access.stop()
         self.reset_monitoring()
         self.demo = False
         self.setWindowTitle(APP_NAME)
@@ -388,6 +423,7 @@ class ExplorerWindow(QMainWindow):
         self.details.setRowCount(0)
         self.set_details_heading(self.project_path.stem if self.project_path else "Untitled project")
         self.status.clear()
+        self.set_ai_access_checked(self.settings.value("ai/enabled", False, type=bool))
         self.update_actions()
 
     def open_demo(self):
@@ -489,10 +525,36 @@ class ExplorerWindow(QMainWindow):
             self.settings.setValue(f"connection/{kind}", json.dumps(connection_data(dialog.connection)))
             self.dirty = True
             self.set_details_heading(self.live.label)
+            if (current := self.tree.currentItem()) is not None:
+                self.selection_changed(current, current, auto_read=False)
             self.status.clear()
             self.discover()
+            if self.settings.value("ai/enabled", False, type=bool):
+                self.set_ai_access(True, register=False)
             if self.monitoring.entries and not self.monitor_timer.isActive():
                 self.monitor_timer.start()
+
+    def disconnect_live(self):
+        if self.live is None or self.job is not None:
+            return
+        self.live = None
+        self.pause_status_check()
+        self.monitor_timer.stop()
+        self.monitoring.pause()
+        self.ai_access.stop()
+        self.set_ai_access_checked(self.settings.value("ai/enabled", False, type=bool))
+        self.pending_property_read = False
+        self.scan_error = ""
+        for root in self.devices.values():
+            self.record_device_status(root, None)
+        self.error_timer.start(0)
+        current = self.tree.currentItem()
+        if current is None:
+            self.set_details_heading(self.project_path.stem if self.project_path else "Untitled project")
+        self.selection_changed(current, current, auto_read=False)
+        self.scan_status.setProperty("failed", False)
+        self.scan_status.setText("Disconnected.")
+        self.status.clear()
 
     def update_elapsed(self):
         job = self.job
@@ -1532,11 +1594,12 @@ class ExplorerWindow(QMainWindow):
 
     def update_actions(self):
         idle = self.job is None
+        connected = self.live is not None
         self.details.setEditTriggers(
             (QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed)
             if idle else QAbstractItemView.EditTrigger.NoEditTriggers
         )
-        self.refresh_button.setEnabled(idle and self.live is not None)
+        self.refresh_button.setEnabled(idle and connected)
         self.errors_pane.refresh_button.setEnabled(idle)
         self.clear_tree_button.setEnabled(idle and bool(self.devices))
         self.update_button.setEnabled(idle and (
@@ -1553,6 +1616,15 @@ class ExplorerWindow(QMainWindow):
         for action in (self.new_project_action, self.open_project_action, self.open_demo_action):
             action.setEnabled(not writing)
         self.connect_button.setEnabled(idle)
+        self.disconnect_action.setEnabled(idle and connected)
+        connection_text = "Connected" if connected else "Connect"
+        if self.connect_button.text() != connection_text:
+            self.connect_button.setText(connection_text)
+            self.connect_button.setStyleSheet(CONNECTED_BUTTON_STYLE if connected else "")
+        self.ai_access_button.setEnabled(connected)
+        self.ai_access_button.setToolTip("Allow local MCP clients to use BN-Scout." if connected
+                                        else "Connect to BACnet to change AI access.")
+        self.ai_action.setEnabled(connected)
         scanning = not idle and self.job.kind in SCAN_OPERATIONS
         can_cancel = not idle and not writing and self.job.generation == self.generation
         self.cancel_read_action.setEnabled(can_cancel)
