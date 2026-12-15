@@ -80,7 +80,9 @@ def test_offline_explorer_read_cancel_and_reopen():
         assert [action.text() for action in view_menu.actions()] == ["Monitoring", "Errors"]
         assert [action.text() for action in settings_menu.actions()] == [
             "Open Demo", "MS/TP status interval…", "Monitoring sample time…", "AI access",
+            "Trust AI agents to apply changes",
         ]
+        assert window.trust_agents.isEnabled() and not window.trust_agents.isChecked()
         toolbar = window.centralWidget().layout().itemAt(0).layout()
         assert toolbar.itemAt(0).widget() is window.connect_button
         assert toolbar.itemAt(1).widget() is window.ai_access_button
@@ -149,6 +151,9 @@ def test_monitoring_add_sample_change_interval_remove_and_reopen(tmp_path, monke
     no_value = Point(ObjectIdentifier("schedule", 3), "Schedule", "")
 
     class Fixture:
+        async def read_point_selection(self, _selection):
+            return []
+
         async def read_present_values(self, selection, publish):
             sampling.set()
             while not finish_sample.is_set():
@@ -209,9 +214,17 @@ def test_monitoring_add_sample_change_interval_remove_and_reopen(tmp_path, monke
         QTimer.singleShot(0, choose_monitor)
         window.tree_context_menu(window.tree.visualItemRect(window.point_item(root, no_value.identifier)).center())
         assert "Add to monitoring" not in offered
+        first_item = window.point_item(root, first.identifier)
+        window.tree.clearSelection()
+        first_item.setSelected(True)
+        window.point_item(root, second.identifier).setSelected(True)
+        window.point_item(root, no_value.identifier).setSelected(True)
         QTimer.singleShot(0, choose_monitor)
-        window.tree_context_menu(window.tree.visualItemRect(window.point_item(root, second.identifier)).center())
-        assert len(window.monitoring.entries) == 2
+        window.tree_context_menu(window.tree.visualItemRect(first_item).center())
+        assert {entry.point.identifier for entry in window.monitoring.entries.values()} == {
+            first.identifier, second.identifier,
+        }
+        wait_for(lambda: window.job is None)
         window.sample_monitoring()
         wait_for(lambda: window.status_job is None)
         assert all(point.history for point in window.monitoring.entries.values())

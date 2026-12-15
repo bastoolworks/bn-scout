@@ -15,8 +15,9 @@ from uuid import uuid4
 import pytest
 from PySide6.QtCore import QObject, QSettings, QTimer, Signal
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 from mcp import Client
+from mcp.types import ElicitResult
 from mcp.client.stdio import StdioServerParameters
 
 from bn_scout import local_ipc
@@ -29,11 +30,24 @@ from bn_scout.ui.window import ExplorerWindow
 
 
 TOOLS = {
+    "list_points", "configure_and_monitor",
     "discover", "list_devices", "scan_points", "read_point", "job_status", "cancel_job", "list_errors",
     "check_reachability", "list_monitoring", "monitor_point", "remove_monitored_point", "read_trend",
     "list_templates", "read_template", "capture_template", "save_template", "compare_template",
     "propose_settings", "review_changes",
 }
+
+
+def check_tool_metadata(tools):
+    assert {tool.name for tool in tools} == TOOLS
+    reads = {tool.name for tool in tools if tool.annotations and tool.annotations.read_only_hint}
+    assert reads == {
+        "list_devices", "list_points", "list_monitoring", "list_errors", "job_status",
+        "read_trend", "list_templates", "read_template",
+    }
+    for tool in tools:
+        if tool.name in reads:
+            assert tool.annotations.open_world_hint is False
 
 
 def test_packaged_mcp_advertises_tools():
@@ -44,7 +58,7 @@ def test_packaged_mcp_advertises_tools():
     async def exercise():
         async with Client(StdioServerParameters(command=executable), mode="legacy") as client:
             tools = await client.list_tools()
-            assert {tool.name for tool in tools.tools} == TOOLS
+            check_tool_metadata(tools.tools)
 
     asyncio.run(asyncio.wait_for(exercise(), 35))
 
@@ -64,13 +78,18 @@ def test_mcp_acknowledged_cancellation_takes_precedence_over_worker_error():
     assert access.job_status(job.ai_id) == {"operation": "scan_points", "state": "cancelled"}
 
 
-def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, monkeypatch, mode):
     app = QApplication.instance() or QApplication([])
     settings = QSettings(str(tmp_path / "mcp.ini"), QSettings.Format.IniFormat)
-    device = Device(42, "Fixture FCU", (), "7", point_count=1)
+    device = Device(42, "Fixture FCU", (), "7", point_count=3)
     codex_home = tmp_path / "codex"
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: tmp_path / "home"))
     point = Point(ObjectIdentifier("analog-value", 1), "Setpoint", "")
+    present = Property("Present value", 21.5, "°C", "present-value", "real")
+    temperature = Point(ObjectIdentifier("analog-input", 7), "Temperature", "", present_value=present)
+    output = Point(ObjectIdentifier("analog-output", 4), "AO4", "", present_value=present)
     slow_scan = Event()
     write_results_closed = Event()
     decisions = SimpleQueue()
@@ -132,16 +151,20 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
             return (device,)
 
         async def scan_points(self, selected, publish, *, report_progress):
-            assert selected == device
-            report_progress("inventory", 0, 1)
+            assert (selected.instance, selected.address) == (device.instance, device.address)
+            report_progress("inventory", 0, 3)
             while slow_scan.is_set():
                 await asyncio.sleep(0.01)
-            publish(point)
-            report_progress("details", 1, 1)
-            return PointScan((point,), 1)
+            inventory = (point, temperature, output)
+            for item in inventory:
+                publish(item)
+            report_progress("details", 3, 3)
+            return PointScan(inventory, 3)
 
         async def read_properties(self, selected, requested):
-            assert (selected, requested) == (device, point)
+            assert (selected.instance, selected.address, requested.identifier) == (
+                device.instance, device.address, point.identifier,
+            )
             return (Property("Object name", point.name, identifier="object-name"),
                     Property("Present value", 21.5, "°C", "present-value", "real"))
 
@@ -178,10 +201,17 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                 else:
                     dialog.reject()
 
+        trust_requested, trust_enabled = Event(), Event()
+        prompts = []
+
+        async def confirm(_context, params):
+            prompts.append(params.message)
+            return ElicitResult(action="accept", content={"approve": decisions.get_nowait()})
+
         async def exercise():
-            async with Client(transport, mode="legacy") as client:
+            async with Client(transport, mode=mode, elicitation_callback=confirm) as client:
                 tools = await client.list_tools()
-                assert {tool.name for tool in tools.tools} == TOOLS
+                check_tool_metadata(tools.tools)
 
                 async def call(tool, **arguments):
                     response = await client.call_tool(tool, arguments)
@@ -214,6 +244,9 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                 scan = await call("scan_points", **target)
                 result = await finish(scan["job_id"])
                 assert result["complete"] and result["items"][0]["object_type"] == "analog-value"
+                inventory = await call("list_points", **target)
+                assert {item["object_instance"] for item in inventory["items"]} == {1, 7, 4}
+                assert inventory["next_offset"] is None
                 point_target = dict(target, object_type="analog-value", object_instance=1)
                 read = await call("read_point", **point_target)
                 result = await finish(read["job_id"])
@@ -232,7 +265,8 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                 assert trend["items"][0]["value"] == 21.5
                 assert not (await call("remove_monitored_point", **point_target))["monitoring"]
 
-                capture = await call("capture_template", **target, name="Baseline")
+                capture = await call("capture_template", **target, name="Baseline",
+                                     points=[{"object_type": "analog-value", "object_instance": 1}])
                 draft = await finish(capture["job_id"])
                 assert draft["items"][0]["setting"]["value"] == 21.5
                 await call("save_template", **capture)
@@ -253,14 +287,31 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                 assert (await finish(plan["job_id"]))["state"] == "declined"
                 assert writes == []
 
-                plan = await proposal()
-                await finish(plan["job_id"])
-                await call("review_changes", **plan)
-                decisions.put(True)
-                assert (await finish(plan["job_id"]))["items"][0]["outcome"] == "Verified"
+                point_id = {"object_type": "analog-value", "object_instance": 1}
+                invalid = dict(target, points=[point_id, dict(point_id, object_instance=999)])
+                assert (await client.call_tool("configure_and_monitor", invalid)).is_error
+                assert (await call("list_monitoring"))["total"] == 0
+                points = [point_id, {"object_type": "analog-input", "object_instance": 7},
+                          {"object_type": "analog-output", "object_instance": 4}]
+                async def combined(approve):
+                    decisions.put(approve)
+                    result = await call("configure_and_monitor", **target, points=[*points, point_id],
+                                        changes=[dict(point_target, property_id="present-value", value="22")])
+                    assert result["monitoring"] == 3
+                    assert not result["pending"]
+                    return result["settings"]
+
+                assert (await combined(False))["state"] == "declined"
+                assert writes == []
+                outcome = await combined(True)
+                assert outcome["operation"] == "apply_changes"
+                assert outcome["items"][0]["outcome"] == "Verified"
                 assert writes == [22]
                 await wait_for_write_results()
 
+                assert (await call("list_monitoring"))["total"] == 3
+                for item in points:
+                    await call("remove_monitored_point", **target, **item)
                 comparison = await call("compare_template", name="Baseline", devices=[target])
                 assert (await finish(comparison["job_id"]))["items"][0]["old"]["value"] == 22
                 assert writes == [22]
@@ -278,6 +329,29 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                 assert (await finish(plan["job_id"]))["items"][0]["outcome"] == "Review again"
                 assert writes == [22, 21.5]
                 await wait_for_write_results()
+
+                assert not prompts
+                trust_requested.set()
+                while not trust_enabled.is_set():
+                    await asyncio.sleep(0.01)
+                plan = await proposal()
+                await finish(plan["job_id"])
+                adapter.value = 20
+                assert (await call("review_changes", **plan))["state"] == "running"
+                assert (await finish(plan["job_id"]))["items"][0]["outcome"] == "Review again"
+                assert writes == [22, 21.5]
+                assert (await client.call_tool("review_changes", plan)).is_error
+                result = await call("configure_and_monitor", **target, points=points,
+                                    changes=[dict(point_target, property_id="present-value", value="22")])
+                assert result["settings"]["items"][0]["outcome"] == "Verified"
+                assert result["monitoring"] == 3
+                assert writes == [22, 21.5, 22]
+                comparison = await call("compare_template", name="Baseline", devices=[target])
+                await finish(comparison["job_id"])
+                await call("review_changes", **comparison)
+                assert (await finish(comparison["job_id"]))["items"][0]["outcome"] == "Verified"
+                assert writes == [22, 21.5, 22, 21.5]
+                assert not prompts and not write_results_closed.is_set()
 
                 slow_scan.set()
                 running = await call("scan_points", **target)
@@ -302,7 +376,15 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                         assert window.ai_action.isChecked()
                         assert window.ai_access_button.text() == "AI Access On"
                         assert window.ai_access_button.width() == access_width
+                        assert "Restart Codex or your AI app" in window.status.text()
                         enabled.set()
+                    if trust_requested.is_set() and not trust_enabled.is_set():
+                        assert not window.trust_agents.isChecked()
+                        with monkeypatch.context() as patch:
+                            patch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+                            window.trust_agents.trigger()
+                        assert settings.value("ai/trust-writes", False, type=bool)
+                        trust_enabled.set()
                     QTest.qWait(5)
                 future.result(timeout=1)
                 assert window.tree.topLevelItemCount() == 1
@@ -311,15 +393,20 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                 assert entry == {"command": sys.executable, "args": ["-m", "bn_scout.mcp_server"]}
                 window.disconnect_action.trigger()
                 assert window.tree.topLevelItemCount() == 1
+                assert window.trust_agents.isChecked()
                 assert not window.ai_access.jobs
                 assert not window.ai_access.endpoint.isListening()
                 assert window.ai_access_button.isChecked() and not window.ai_access_button.isEnabled()
                 assert window.ai_access_button.text() == "AI Access On"
                 assert settings.value("ai/enabled", False, type=bool)
                 window.clear_tree()
+                standard_config = Path.home() / ".codex" / "config.toml"
+                standard_config.unlink()
                 window.connect_live(AcceptedDialog, lambda _connection: adapter, "ip")
                 assert window.ai_access.endpoint.isListening()
                 assert window.ai_access_button.isChecked() and window.ai_access_button.isEnabled()
+                assert tomllib.loads(standard_config.read_text())["mcp_servers"]["bn-scout"] == entry
+                assert "Restart Codex or your AI app" in window.status.text()
                 window.ai_action.trigger()
                 assert not window.ai_access_button.isChecked()
                 assert window.ai_access_button.text() == "AI Access Off"
@@ -327,6 +414,55 @@ def test_stdio_mcp_uses_the_active_project_and_foreground_job_queue(tmp_path, mo
                 assert not window.ai_access.endpoint.isListening()
                 assert not settings.value("ai/enabled", True, type=bool)
             finally:
+                dialog_timer.stop()
                 window.dirty = False
                 window.close()
                 app.processEvents()
+
+
+def test_combined_request_returns_pending_job_without_repeating(monkeypatch):
+    from bn_scout import mcp_server
+
+    times = iter([0, 43])
+    calls = []
+
+    def request(operation, **parameters):
+        calls.append(operation)
+        if operation == "configure_and_monitor":
+            return {"monitoring": 1, "job_id": "pending"}
+        assert parameters == {"job_id": "pending", "limit": 100}
+        return {"state": "awaiting_approval"}
+
+    monkeypatch.setattr(mcp_server, "monotonic", lambda: next(times))
+    monkeypatch.setattr(mcp_server, "request", request)
+    result = asyncio.run(mcp_server.configure_and_monitor(
+        42, "7", [{"object_type": "analog-value", "object_instance": 1}],
+    ))
+    assert calls == ["configure_and_monitor", "job_status"]
+    assert result["pending"] and result["job_id"] == "pending"
+    assert result["settings"]["state"] == "awaiting_approval"
+
+
+def test_agent_trust_is_opt_in_persistent_and_revocable(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    path = str(tmp_path / "trust.ini")
+    for phase in ("enable", "revoke", "check"):
+        settings = QSettings(path, QSettings.Format.IniFormat)
+        window = ExplorerWindow(settings=settings)
+        try:
+            assert window.trust_agents.isChecked() == (phase == "revoke")
+            assert window.ai_access.trusted() == (phase == "revoke")
+            assert not window.ai_access.endpoint.isListening()
+            if phase == "enable":
+                monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+                window.trust_agents.trigger()
+                assert not window.ai_access.trusted() and not window.trust_agents.isChecked()
+                monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+                window.trust_agents.trigger()
+                assert window.ai_access.trusted()
+            elif phase == "revoke":
+                window.trust_agents.trigger()
+                assert not window.ai_access.trusted()
+        finally:
+            window.close()
+            app.processEvents()

@@ -899,7 +899,7 @@ def test_template_library_renames_saved_and_project_copies(tmp_path, monkeypatch
         assert list_templates(tools.library) == (TEMPLATE,)
         rename(TEMPLATE.name, " Heating preview ")
         renamed = replace(TEMPLATE, name="Heating preview")
-        assert actions == ["View template", "Rename", "Import", "Export", "Apply to selection"]
+        assert actions == ["View template", "Rename", "Remove", "Import", "Export", "Apply to selection"]
         assert views[-1][:3] == (TEMPLATE.name, ("Point", "Property", "Saved value", "Units"),
                                  [(POINT.label, "Relinquish default", SETTING.display_value, SETTING.units)])
         assert "accept" not in views[-1][3]
@@ -908,6 +908,60 @@ def test_template_library_renames_saved_and_project_copies(tmp_path, monkeypatch
         rename(embedded.name, "Project only")
         assert list_templates(tools.library) == (renamed,)
         assert sorted(window.project_templates) == ["Heating preview", "Project only"]
+        assert window.dirty
+    finally:
+        window.dirty = False
+        window.close()
+        app.processEvents()
+
+
+def test_template_library_confirms_removal_and_keeps_other_templates(tmp_path, monkeypatch):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QListWidget, QMessageBox, QPushButton
+    from bn_scout.ui.window import ExplorerWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = ExplorerWindow()
+    tools = window.change_tools
+    tools.library = tmp_path / "templates.sqlite3"
+    project_only = replace(TEMPLATE, name="Project only")
+    library_only = replace(TEMPLATE, name="Library only")
+    put_template(tools.library, TEMPLATE)
+    put_template(tools.library, library_only)
+    window.project_templates = {TEMPLATE.name: TEMPLATE, project_only.name: project_only}
+    prompts = []
+    remaining = []
+
+    def confirm(_parent, _title, message, buttons, default):
+        prompts.append((message, buttons, default))
+        return (QMessageBox.StandardButton.Cancel if len(prompts) == 1
+                else QMessageBox.StandardButton.Yes)
+
+    def click_remove():
+        dialog = app.activeModalWidget()
+        listing = dialog.findChild(QListWidget)
+        remove = next(button for button in dialog.findChildren(QPushButton) if button.text() == "Remove")
+        row = next(row for row in range(listing.count()) if listing.item(row).text() == TEMPLATE.name)
+        listing.setCurrentRow(row)
+        remove.click()
+        remaining.append([listing.item(i).text() for i in range(listing.count())])
+        remove.click()
+        remaining.append([listing.item(i).text() for i in range(listing.count())])
+        dialog.reject()
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(confirm))
+    try:
+        QTimer.singleShot(0, click_remove)
+        tools.show_library()
+        assert len(prompts) == 2
+        assert all(TEMPLATE.name in message and default == QMessageBox.StandardButton.Cancel
+                   for message, _buttons, default in prompts)
+        assert remaining == [
+            sorted([TEMPLATE.name, library_only.name, project_only.name]),
+            sorted([library_only.name, project_only.name]),
+        ]
+        assert list_templates(tools.library) == (library_only,)
+        assert window.project_templates == {project_only.name: project_only}
         assert window.dirty
     finally:
         window.dirty = False

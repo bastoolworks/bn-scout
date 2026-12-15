@@ -246,6 +246,10 @@ class ExplorerWindow(QMainWindow):
         settings_menu.addAction("Monitoring sample time…", self.configure_monitor_interval)
         self.ai_access = AIAccess(self)
         self.ai_action = settings_menu.addAction("AI access")
+        self.trust_agents = settings_menu.addAction("Trust AI agents to apply changes")
+        self.trust_agents.setCheckable(True)
+        self.trust_agents.setChecked(self.settings.value("ai/trust-writes", False, type=bool))
+        self.trust_agents.toggled.connect(self.configure_agent_trust)
         self.ai_action.setCheckable(True)
         self.ai_action.toggled.connect(self.set_ai_access)
         self.ai_access_button.toggled.connect(self.set_ai_access)
@@ -298,13 +302,28 @@ class ExplorerWindow(QMainWindow):
         self.library_button.clicked.connect(self.change_tools.show_library)
         self.new_project()
 
+    def configure_agent_trust(self, enabled):
+        if enabled and QMessageBox.question(
+            self, "Trust AI agents to apply changes?",
+            "Whenever AI Access is on, all local MCP clients can change controller settings "
+            "without further approval in BN-Scout. This applies to all projects and future sessions. "
+            "Uncheck this setting to restore manual review.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            with QSignalBlocker(self.trust_agents):
+                self.trust_agents.setChecked(False)
+            return
+        self.settings.setValue("ai/trust-writes", enabled)
+        self.settings.sync()
+
     def set_ai_access_checked(self, checked):
         for control in (self.ai_access_button, self.ai_action):
             with QSignalBlocker(control):
                 control.setChecked(checked)
         self.ai_access_button.setText("AI Access On" if checked else "AI Access Off")
 
-    def set_ai_access(self, enabled, *, register=True):
+    def set_ai_access(self, enabled, *, restoring=False):
         if self.live is None:
             self.set_ai_access_checked(self.settings.value("ai/enabled", False, type=bool))
             return
@@ -315,15 +334,14 @@ class ExplorerWindow(QMainWindow):
                 self.status.setText(f"Could not enable AI access. {error}")
                 self.set_ai_access_checked(False)
                 return
-            if register:
-                try:
-                    added = register_codex()
-                except (OSError, ValueError) as error:
-                    self.status.setText(f"AI access enabled. Codex setup could not finish. {error}")
-                else:
-                    message = ("AI access enabled. Restart Codex to load BN-Scout." if added
-                               else "AI access enabled. BN-Scout is already registered with Codex.")
-                    self.status.setText(message)
+            try:
+                added = register_codex()
+            except (OSError, ValueError) as error:
+                self.status.setText(f"AI access enabled. Codex setup could not finish. {error}")
+            else:
+                message = ("AI access is on. Restart Codex or your AI app to connect."
+                           if added or not restoring else "AI access is on. BN-Scout is registered with Codex.")
+                self.status.setText(message)
         else:
             self.ai_access.stop()
             self.status.setText("AI access disabled.")
@@ -530,7 +548,7 @@ class ExplorerWindow(QMainWindow):
             self.status.clear()
             self.discover()
             if self.settings.value("ai/enabled", False, type=bool):
-                self.set_ai_access(True, register=False)
+                self.set_ai_access(True, restoring=True)
             if self.monitoring.entries and not self.monitor_timer.isActive():
                 self.monitor_timer.start()
 
@@ -643,12 +661,16 @@ class ExplorerWindow(QMainWindow):
         menu = QMenu(self.tree)
         menu.addAction(self.edit_selection_action)
         item = self.tree.itemAt(position)
-        point = self.point_for(item)
-        if point is not None and self.monitoring_adapter() is not None:
-            if (present := self.monitored_present_value(point)) is not None:
-                menu.addAction("Add to monitoring", lambda: self.add_monitored_points((
-                    (Target(self.device_for(item), point, "present-value"), present),
-                )))
+        if item is not None and self.monitoring_adapter() is not None:
+            selection = self.tree.selectedItems() if item.isSelected() else (item,)
+            entries = tuple(
+                (Target(self.device_for(row), point, "present-value"), present)
+                for row in selection
+                if (point := self.point_for(row)) is not None
+                and (present := self.monitored_present_value(point)) is not None
+            )
+            if entries:
+                menu.addAction("Add to monitoring", lambda: self.add_monitored_points(entries))
         menu.exec(self.tree.viewport().mapToGlobal(position))
 
     def add_monitored_points(self, entries):
