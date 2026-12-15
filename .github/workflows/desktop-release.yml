@@ -94,7 +94,7 @@ jobs:
         timeout-minutes: 2
         run: |
           Copy-Item LICENSE dist/BN-Scout/LICENSE
-          Copy-Item dist/bn-scout-mcp.exe dist/BN-Scout/
+          Copy-Item dist/bn-scout-mcp.exe dist/BN-Scout/_internal/bn-scout-mcp.exe
           Compress-Archive -Path dist/BN-Scout -DestinationPath $env:ARCHIVE
           Expand-Archive -Path $env:ARCHIVE -DestinationPath extracted
           if ((Get-FileHash LICENSE).Hash -ne (Get-FileHash extracted/BN-Scout/LICENSE).Hash) {
@@ -104,7 +104,10 @@ jobs:
           if ($app.ExitCode -ne 0) {
             throw "Packaged app smoke test failed with exit code $($app.ExitCode)."
           }
-          $env:BN_SCOUT_MCP_TEST_EXE = (Resolve-Path extracted/BN-Scout/bn-scout-mcp.exe).Path
+          if (Test-Path extracted/BN-Scout/bn-scout-mcp.exe) {
+            throw "The MCP helper belongs inside _internal."
+          }
+          $env:BN_SCOUT_MCP_TEST_EXE = (Resolve-Path extracted/BN-Scout/_internal/bn-scout-mcp.exe -ErrorAction Stop).Path
           python -m pytest -q tests/test_mcp.py -k packaged_mcp
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

@@ -18,7 +18,7 @@ from bn_scout.changes import Change, Target, read_targets, verify_changes
 from bn_scout.explorer import Property
 from bn_scout.project import write_json
 from bn_scout.templates import (
-    Template, compare_template, list_templates, make_template, put_template, template_value_property,
+    Template, compare_template, list_templates, make_template, put_template, remove_template, template_value_property,
     verify_template_changes,
 )
 from bn_scout.ui.device_tree import TREE_ITEM_PADDING
@@ -226,7 +226,15 @@ class ChangeTools:
             window.project_templates[template.name] = template
             window.dirty = True
 
+        return self.apply_changes(changed, template, on_start=on_start, validate=validate)
+
+    def apply_changes(self, changed, template, *, on_start, validate, show_results=True):
+        window = self.window
+        adapter = window.live
+
         def results(rows):
+            if not show_results:
+                return
             headers = ("Point", "Property", "Device", "Result", "Actual value")
             details = any(row.detail for row in rows)
             if details:
@@ -412,6 +420,40 @@ class ChangeTools:
         layout.addLayout(toolbar)
         action = {"name": ""}
 
+        def remove_selected():
+            selected = listing.currentItem()
+            if selected is None:
+                return
+            name = selected.text()
+            template = items[name]
+            saved = name in library_items
+            project_copy = window.project_templates.get(name) == template
+            scope = "the library and the current project" if saved and project_copy else (
+                "the library" if saved else "the current project"
+            )
+            answer = QMessageBox.question(
+                dialog, "Remove template", f"Remove “{name}” from {scope}?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            if saved:
+                try:
+                    remove_template(self.library, template)
+                except (sqlite3.Error, OSError, ValueError) as error:
+                    self.warn(str(error))
+                    return
+                del library_items[name]
+            if project_copy:
+                del window.project_templates[name]
+                window.dirty = True
+            if name in window.project_templates:
+                items[name] = window.project_templates[name]
+            else:
+                del items[name]
+                listing.takeItem(listing.row(selected))
+
         def choose(name):
             if name == "Import" or listing.currentItem() is not None:
                 if name == "View template":
@@ -420,9 +462,14 @@ class ChangeTools:
                 action["name"] = name
                 dialog.accept()
 
-        for mode in ("View template", "Rename", "Import", "Export", "Apply to selection"):
+        for mode in ("View template", "Rename", "Remove", "Import", "Export", "Apply to selection"):
             button = QPushButton(mode)
-            button.clicked.connect(lambda _, name=mode: choose(name))
+            if mode == "Remove":
+                button.setEnabled(False)
+                listing.currentItemChanged.connect(lambda current, _previous, button=button: button.setEnabled(current is not None))
+                button.clicked.connect(remove_selected)
+            else:
+                button.clicked.connect(lambda _, name=mode: choose(name))
             toolbar.addWidget(button)
         if not dialog.exec():
             return

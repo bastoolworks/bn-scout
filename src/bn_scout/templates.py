@@ -126,6 +126,21 @@ def put_template(path, template, *, original=None, replace=False):
         database.close()
 
 
+def remove_template(path, template):
+    database = library(path)
+    try:
+        with database:
+            row = database.execute("SELECT payload FROM templates WHERE name = ?", (template.name,)).fetchone()
+            if row is None or Template.load(json.loads(row[0])) != template:
+                raise ValueError("The template changed. Reopen the library and try again.")
+            removed = database.execute("DELETE FROM templates WHERE name = ? AND payload = ?",
+                                       (template.name, row[0]))
+            if removed.rowcount != 1:
+                raise ValueError("The template changed. Reopen the library and try again.")
+    finally:
+        database.close()
+
+
 def list_templates(path):
     database = library(path)
     try:

@@ -59,6 +59,7 @@ class AIAccess(QObject):
         self.proposals = {}
         self.operations = {
             "discover": self.discover, "list_devices": self.list_devices, "scan_points": self.scan_points,
+            "list_points": self.list_points, "configure_and_monitor": self.configure_and_monitor,
             "read_point": self.read_point, "job_status": self.job_status, "cancel_job": self.cancel_job,
             "list_errors": self.list_errors, "check_reachability": self.check_reachability,
             "list_monitoring": self.list_monitoring, "monitor_point": self.monitor_point,
@@ -114,6 +115,12 @@ class AIAccess(QObject):
         rows = [dict(device_data(self.window.device_for(root)), status=root.text(1))
                 for root in self.window.devices.values()]
         return page(rows, offset, limit)
+
+    def list_points(self, device_instance, address, offset=0, limit=100):
+        points = self.window.points_for(self.root(device_instance, address))
+        result = page(points, offset, limit)
+        result["items"] = [point_data(point) for point in result["items"]]
+        return result
 
     def scan_points(self, device_instance, address):
         self.require_connection()
@@ -178,13 +185,33 @@ class AIAccess(QObject):
         return page(rows, offset, limit)
 
     def monitor_point(self, device_instance, address, object_type, object_instance):
-        self.require_connection()
-        device, point = self.point(device_instance, address, object_type, object_instance)
-        present = self.window.monitored_present_value(point)
-        if present is None:
-            raise ValueError("Read the point's Present Value before adding it to monitoring.")
-        self.window.add_monitored_points(((Target(device, point, "present-value"), present),))
+        self.configure_and_monitor(device_instance, address, [
+            {"object_type": object_type, "object_instance": object_instance},
+        ])
         return {"monitoring": True}
+
+    def configure_and_monitor(self, device_instance, address, points, changes=None, source=""):
+        self.require_connection()
+        if not isinstance(points, list) or not 1 <= len(points) <= 100:
+            raise ValueError("Select between 1 and 100 points for monitoring.")
+        if self.window.monitoring_adapter() is None:
+            raise ValueError("Monitoring is unavailable on the active connection.")
+        entries = {}
+        for row in points:
+            device, point = self.point(device_instance, address, row["object_type"], row["object_instance"])
+            present = self.window.monitored_present_value(point)
+            if present is None:
+                raise ValueError(f"Read the Present Value of {point.label} before adding it to monitoring.")
+            entries[point.identifier] = (Target(device, point, "present-value"), present)
+
+        result = {"monitoring": len(entries)}
+        if changes:
+            if any((row["device_instance"], row["address"]) != (device_instance, address) for row in changes):
+                raise ValueError("Use the same device for monitoring and settings.")
+            result.update(self.propose_settings(changes, source))
+            self.jobs[result["job_id"]]["auto_review"] = True
+        self.window.add_monitored_points(tuple(entries.values()))
+        return result
 
     def monitor_entry(self, device_instance, address, object_type, object_instance):
         device, point = self.point(device_instance, address, object_type, object_instance)
@@ -312,18 +339,34 @@ class AIAccess(QObject):
             raise ValueError("There is no pending proposal to review.")
         if not any(change.new.value != change.old.value for change in record["changes"]):
             raise ValueError("The proposal has no applicable changes.")
-        record["state"] = "awaiting_approval"
-        QTimer.singleShot(0, lambda: self.open_review(job_id))
-        return {"job_id": job_id, "state": "awaiting_approval"}
+        if record["blocked"] and self.trusted():
+            raise ValueError("Resolve blocked settings before applying this proposal.")
+        self.queue_review(job_id, record)
+        return {"job_id": job_id, "state": record["state"]}
+
+    def queue_review(self, job_id, record):
+        record["state"] = "running" if self.trusted() else "awaiting_approval"
+        QTimer.singleShot(0, partial(self.open_review, job_id))
+
+    def trusted(self):
+        return self.window.settings.value("ai/trust-writes", False, type=bool)
 
     def open_review(self, job_id):
         record = self.jobs.get(job_id)
-        if record is None or record["state"] != "awaiting_approval":
+        if record is None or job_id not in self.proposals or record["state"] not in {"running", "awaiting_approval"}:
             return
         if self.window.job is not None or QApplication.activeModalWidget() is not None:
             record["state"] = "completed"
             return
         template, note = self.proposals.pop(job_id)
+        if record["state"] == "running" and self.trusted() and not record["blocked"]:
+            changed = tuple(c for c in record["changes"] if c.old.value != c.new.value)
+            self.window.change_tools.apply_changes(
+                changed, template, show_results=False, validate=partial(validate_point_write, self.window.live),
+                on_start=partial(self.watch, "apply_changes", job_id=job_id),
+            )
+            return
+        record["state"] = "awaiting_approval"
         job = self.window.change_tools.confirm_changes(
             record["changes"], record["blocked"], template, review_note=note,
             validate=partial(validate_point_write, self.window.live),
@@ -454,3 +497,6 @@ class AIAccess(QObject):
             record.pop("items", None)
         elif record["state"] == "running":
             record["state"] = getattr(job, "ai_state", "cancelled")
+            if (record.pop("auto_review", False) and record["state"] == "completed"
+                    and not record["blocked"] and any(row["changed"] for row in record["items"])):
+                self.queue_review(job.ai_id, record)

@@ -13,7 +13,8 @@ from tomlkit.exceptions import TOMLKitError
 def helper_command():
     executable = Path(sys.executable)
     if getattr(sys, "frozen", False):
-        helper = executable.with_name("bn-scout-mcp.exe" if os.name == "nt" else "bn-scout-mcp")
+        helper = (executable.parent / "_internal" / "bn-scout-mcp.exe" if sys.platform == "win32"
+                  else executable.with_name("bn-scout-mcp"))
         if not helper.is_file():
             raise OSError("The bundled MCP helper is missing.")
         return str(helper), []
@@ -31,8 +32,30 @@ def read_config(path):
 
 def register_codex():
     command, args = helper_command()
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
-    config = (home / "config.toml").resolve()
+    profiles = [("standard profile", Path.home() / ".codex")]
+    if custom_home := os.environ.get("CODEX_HOME"):
+        profiles.append(("active profile", Path(custom_home).expanduser()))
+
+    visited = set()
+    updated = False
+    failures = []
+    for label, home in profiles:
+        try:
+            config = (home / "config.toml").resolve()
+            if config in visited:
+                continue
+            visited.add(config)
+            if register_codex_config(config, command, args):
+                updated = True
+        except (OSError, ValueError) as error:
+            failures.append(f"{label}: {error}")
+    if failures:
+        restart = " Reopen Codex for the updated profile." if updated else ""
+        raise ValueError(" ".join(failures) + restart)
+    return updated
+
+
+def register_codex_config(config, command, args):
     original = read_config(config)
     try:
         document = tomlkit.parse((original or b"").decode("utf-8"))
@@ -44,19 +67,25 @@ def register_codex():
     if "bn-scout" in servers:
         existing = servers["bn-scout"]
         existing_command = existing.get("command") if isinstance(existing, MutableMapping) else None
-        if (not isinstance(existing_command, str)
-                or os.path.normcase(os.path.normpath(existing_command)) != os.path.normcase(os.path.normpath(command))
-                or existing.get("args", []) != args or "url" in existing):
+        if not isinstance(existing_command, str) or existing.get("args", []) != args or "url" in existing:
+            raise ValueError("Codex already has a different bn-scout entry. Review it in MCP settings.")
+        registered = Path(os.path.normpath(existing_command))
+        helper = Path(os.path.normpath(command))
+        old_windows_helper = (sys.platform == "win32" and getattr(sys, "frozen", False)
+                              and registered == helper.parent.parent / helper.name)
+        if registered != helper and not old_windows_helper:
             raise ValueError("Codex already has a different bn-scout entry. Review it in MCP settings.")
         if existing.get("enabled", True) is False:
             raise ValueError("BN-Scout is registered but disabled in Codex's MCP settings.")
-        return False
-
-    entry = tomlkit.inline_table() if isinstance(servers, tomlkit.items.InlineTable) else tomlkit.table()
-    entry["command"] = command
-    if args:
-        entry["args"] = args
-    servers["bn-scout"] = entry
+        if registered == helper:
+            return False
+        existing["command"] = command
+    else:
+        entry = tomlkit.inline_table() if isinstance(servers, tomlkit.items.InlineTable) else tomlkit.table()
+        entry["command"] = command
+        if args:
+            entry["args"] = args
+        servers["bn-scout"] = entry
     content = tomlkit.dumps(document).encode("utf-8")
 
     config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

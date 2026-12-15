@@ -106,7 +106,16 @@ def call(operation, **parameters):
     socket.connectToServer(name)
     try:
         if not socket.waitForConnected(1200):
-            raise ValueError("Open BN-Scout and enable AI access in Settings.")
+            error = socket.error()
+            if error == QLocalSocket.LocalSocketError.SocketAccessError:
+                raise ValueError(
+                    "This process is not allowed to connect to BN-Scout's local socket. "
+                    "In Codex, use the configured BN-Scout MCP tools directly."
+                )
+            if error in (QLocalSocket.LocalSocketError.ServerNotFoundError,
+                         QLocalSocket.LocalSocketError.ConnectionRefusedError):
+                raise ValueError("Open BN-Scout, connect to BACnet, and turn on AI Access next to Connected.")
+            raise ValueError(f"Could not connect to BN-Scout's local socket. {socket.errorString()}")
         request = encode({"operation": operation, **parameters})
         if len(request) > MAX_REQUEST:
             raise ValueError("The request is too large.")
