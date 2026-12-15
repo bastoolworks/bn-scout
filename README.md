@@ -6,10 +6,10 @@ BACnet Scout is a BACnet explorer developed to streamline commissioning. In addi
 
 ## Downloads
 
-Current preview · `v0.1.0-preview.9`
+Current preview · `v0.1.0-preview.10`
 
-- [Download macOS (Apple Silicon)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.9/BN-Scout-v0.1.0-preview.9-macos-arm64.zip)
-- [Download Windows (x64)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.9/BN-Scout-v0.1.0-preview.9-windows-x64.zip)
+- [Download macOS (Apple Silicon)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.10/BN-Scout-v0.1.0-preview.10-macos-arm64.zip)
+- [Download Windows (x64)](https://github.com/bastoolworks/bn-scout/releases/download/v0.1.0-preview.10/BN-Scout-v0.1.0-preview.10-windows-x64.zip)
 
 [View all releases](https://github.com/bastoolworks/bn-scout/releases)
 
